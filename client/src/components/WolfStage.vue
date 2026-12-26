@@ -3,6 +3,7 @@ import { computed, ref, watch, onUnmounted, onMounted } from 'vue'
 import { zh } from '../utils/zh'
 
 const props = defineProps({ events: Array, players: Array, live: Boolean })
+const providerFailure = computed(() => props.events?.find(e => e.type === 'provider_error'))
 const budgetNotice = computed(() => {
   const events = props.events || []
   const latest = props.live ? events.at(-1) : frames.value[cursor.value]
@@ -50,7 +51,7 @@ const phases = {
   mayor_successor:'警徽移交', wolf_chat:'狼队密谈', night_start:'入夜', wolf_action:'狼人行动',
   seer_action:'预言家查验', witch_decision:'女巫行动', dawn:'天亮', discussion:'自由讨论',
   vote:'放逐投票', elimination:'放逐结果', runoff:'平票加投', no_elimination:'无人出局',
-  budget_exceeded:'预算耗尽', withdrawal:'退水确认', explosion_expired:'自爆计划失效', model_pass:'模型跳过', budget_warning:'预算提醒',
+  provider_error:'渠道连续错误', budget_exceeded:'预算耗尽', withdrawal:'退水确认', explosion_expired:'自爆计划失效', model_pass:'模型跳过', budget_warning:'预算提醒',
   game_end:'终局', thought:'私下分析', narrator:'主持播报', error:'异常', game_paused:'比赛暂停', game_resumed:'比赛继续'
 }
 const state = computed(() => {
@@ -111,6 +112,7 @@ const line = computed(() => {
     case 'elimination': return e.player + ' 被放逐。'
     case 'runoff': return (e.tied || []).join('、') + ' 平票'
     case 'error': return e.message || '模型调用出错，请在完整记录中查看详情。'
+    case 'provider_error': return e.message
     case 'game_end': return zh(e.winner) + ' · ' + zh(e.reason)
     case 'game_start': return seats.value.length + ' 位玩家已入座，身份已随机分配。首夜即将开始。'
     default: return zh(e.message || e.thought || phases[e.type] || '等待玩家入席')
@@ -282,7 +284,8 @@ function play() {
         <span>存活 {{ seats.length - state.dead.size }} / {{ seats.length }}</span>
       </div>
     </header>
-    <div v-if="budgetNotice" class="budget-alert" role="status">{{ budgetNotice }}</div>
+    <div v-if="providerFailure" role="alert" class="budget-alert provider-alert">{{ providerFailure.message }}</div>
+    <div v-else-if="budgetNotice" class="budget-alert" role="status">{{ budgetNotice }}</div>
     <div class="scene">
       <div class="room" :class="{crowded:seats.length > 12}">
         <div v-for="(p,i) in seats" :key="p.name" class="actor" :style="position(i)"
@@ -343,6 +346,7 @@ function play() {
 </template>
 
 <style scoped>
+.budget-alert.provider-alert { width: min(92%, 640px); white-space: normal; overflow-wrap: anywhere; color: #ffcece; border-color: #fd7878; background: #330e17; pointer-events: auto; user-select: text; }
 .budget-alert { position:absolute; z-index:110; top:10%; left:50%; transform:translateX(-50%); background:#291d10; color:#ffdc84; border:1px solid #a88342; padding:4px 10px; font-size:13px; pointer-events:none; }
 .forest {
   --mint: var(--accent, #62f6b1);

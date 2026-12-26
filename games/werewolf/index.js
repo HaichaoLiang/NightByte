@@ -1,4 +1,4 @@
-import { BudgetExceeded } from '../../core/game-limits.js'
+import { ProviderFailure, BudgetExceeded } from '../../core/game-limits.js'
 import { setTimeout as wait } from 'node:timers/promises'
 import * as engine from './engine.js'
 import { decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
@@ -132,13 +132,14 @@ class Referee {
     g.nextRequest = Date.now() + g.intervalMs
     const actor = g.players[i]
     const canExplode = interrupt && actor.alive && engine.isWolf(actor.role)
-    const canPlan = kind === 'wolf' || (canExplode && !g.speechesFinished && !['vote','mayor_vote'].includes(kind))
+    const canPlan = kind === 'wolf' || (canExplode && (['pk','pk_plan'].includes(kind) ||
+      (!g.speechesFinished && !['vote','mayor_vote'].includes(kind))))
     let reply
     try {
       reply = await g.decide(g, i, {kind, prompt, actions, targets, interrupt:canExplode, canPlan}) || {}
     } catch (err) {
       g.signal?.throwIfAborted()
-      if (err instanceof BudgetExceeded) throw err
+      if (err instanceof BudgetExceeded || err instanceof ProviderFailure) throw err
       const timeout = err.name === 'TimeoutError' || /timeout|timed out/i.test(err.message)
       const reason = timeout ? '请求超时' : err.correction || (err.status ? '服务商错误 '+err.status : '模型调用失败')
       const message = actor.name+' '+reason+'，本次跳过。'
@@ -155,11 +156,12 @@ class Referee {
     const target = Number(reply.target) - 1
     const action = textOf(reply.action).toLowerCase()
     const after = Number(reply.explodeAfter) - 1
-    if (canPlan && Number(reply.explodeAfter) === 0 && this.interrupts.has(i) && reply.cancelPlan === true) {
+    const cancelling = reply.cancelPlan === true || (kind === 'pk_plan' && action === 'cancel')
+    if (canPlan && this.interrupts.has(i) && cancelling) {
       this.interrupts.delete(i)
       this.emit('explosion_expired',{player:actor.name,message:actor.name+' 主动取消自爆计划。'})
     }
-    if ((canExplode || kind === 'wolf') && Number(reply.explodeAfter)) {
+    if (!cancelling && (canExplode || kind === 'wolf') && Number(reply.explodeAfter)) {
       if (canPlan && g.players[after]?.alive) {
         if (this.interrupts.has(i) && this.interrupts.get(i) !== after) {
           this.emit('explosion_expired',{player:actor.name,message:actor.name+' 改变了自爆时机，原计划取消。'})
@@ -297,8 +299,10 @@ class Referee {
     if (this.electing) g.mayor = null
     const message = p.name+' 自爆出局。'+(this.electing?'警徽流失。':'')+'今天的讨论和投票结束。'
     this.emit('explosion',{player:p.name, duringElection:this.electing,message},message)
-    await this.death(i,'explode')
-    if (this.electing && !isOver(g)) await this.dawn()
+    // An election happens before the death notice. Resolve the suicide and
+    // the concealed night victims in one batch, including any hunter shot.
+    if (this.electing) await this.dawn([{index:i,cause:'explode'}])
+    else await this.death(i,'explode')
     if (!isOver(g)) this.nextNight()
   }
 
@@ -406,32 +410,43 @@ class Referee {
     const names = tied.map(i => this.name(i))
     const message = names.join('、')+' 平票，依次进行加赛发言。'
     this.emit('runoff',{ tied:names, message },message)
+    // Wolves outside the PK, or speaking after the trigger, otherwise
+    // have no turn on which to revoke a scheduled explosion before it fires.
+    for (const [wolf, after] of [...this.interrupts]) {
+      if (!tied.includes(after) || !this.g.players[wolf].alive) continue
+      if (tied.includes(wolf) && tied.indexOf(wolf) <= tied.indexOf(after)) continue
+      const a = await this.ask(wolf,'pk_plan','平票加赛开始。选择 keep 保留预设自爆，或 cancel 取消旧计划。',['keep','cancel','pass'],[],true)
+      if (a.action === 'explode') { await this.explode(wolf); return null }
+    }
     for (const i of tied) {
       if (!await this.speak(i,'pk','平票加赛，请进行辩护。')) return null
     }
     const outside = voters.filter(i => !tied.includes(i))
     if (outside.length) return this.ballot(outside,tied,election)
-    // If one candidate has withdrawn, only that player gets a vote.
+    // Elections still require an eligible voter.
     const eligible = tied.filter(i=>voters.includes(i))
     if (election && !eligible.length) {
       this.announce('没有可投票的场外玩家，警徽流失。')
       return {tied:[], votes:0}
     }
-    this.announce('没有场外投票人，由平票玩家互投；仍无唯一结果时按座号从小到大裁决。')
+    this.announce('没有场外投票人，由平票玩家互投；全弃票则无人出局，有票仍平票时才按座号裁决。')
     const result = await this.ballot(eligible,tied,election)
-    if (!result || result.tied.length === 1) return result
-    const seat = Math.min(...(result.tied.length ? result.tied : tied))
+    // No valid votes means nobody is eliminated, even if the whole table is tied.
+    if (!result) return null
+    if (!result.votes) return {...result,tied:[]}
+    if (result.tied.length <= 1) return result
+    const seat = Math.min(...result.tied)
     this.announce('加赛按座号裁决，选中 '+this.name(seat)+'。')
     return {...result, tied:[seat]}
   }
 
-  async dawn() {
+  async dawn(additional = []) {
     const g = this.g
     const deaths = g.pending.filter(d => g.players[d.index].alive)
     g.pending = deaths
     const names = deaths.map(d => ({name:this.name(d.index)}))
     this.emit('dawn',{deaths:names},names.length ? '昨夜出局：'+names.map(d => d.name).join('、') : '平安夜')
-    await this.resolveDeaths(deaths)
+    await this.resolveDeaths([...additional,...deaths])
     g.pending = []
   }
 

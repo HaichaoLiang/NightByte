@@ -199,6 +199,7 @@ const content = computed(() => {
 
     // Werewolf events
     case 'withdrawal':
+    case 'provider_error':
     case 'model_pass':
     case 'explosion_expired':
     case 'budget_exceeded':

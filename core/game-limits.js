@@ -18,3 +18,17 @@ export class BudgetExceeded extends Error {
     super('本局 Token 预算已用完，对局结束。')
   }
 }
+
+// Scope provider failures to the recording. A different channel's successful
+// response must not mask a broken configuration on this one.
+export class ProviderFailure extends Error {
+  constructor(provider, model, status) {
+    const reason = status === 404 ? '模型或接口不存在' :
+      status === 403 ? '访问被拒绝，请检查密钥和模型权限' :
+      status === 401 ? '密钥认证失败' : '未配置密钥'
+    super(`渠道 ${provider} 连续两次调用失败。出错模型：${model}。 ${reason}${status ? '（HTTP '+status+'）' : ''}，本局已停止。`)
+    this.provider = provider
+    this.model = model
+    this.status = status
+  }
+}

@@ -1,0 +1,102 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { app } from './index.js'
+import { getDb, getGame, getGameLogs } from './db.js'
+import { getGameControl } from '../core/game-runner.js'
+
+test('录制：心跳、手动停止、补发事件、数据库会话、删除及渠道熔断',async t=>{
+  const db = getDb(':memory:')
+  assert.equal(db.name, ':memory:')
+  db.prepare("INSERT INTO providers (id,name,api_key,enabled,base_url) VALUES (?,?,?,?,?)")
+    .run('mockstudio','模拟渠道','mock-key',1,'https://mock.invalid/v1')
+  const id='mockstudio/kimi-k3'
+  db.prepare("INSERT INTO models (id,provider_id,model_id,display_name,enabled) VALUES (?,?,?,?,1)")
+    .run(id,'mockstudio','kimi-k3','Kimi K3')
+  const server = app.listen(0,'127.0.0.1')
+  await once(server,'listening')
+  t.after(()=>{
+    server.closeAllConnections()
+    server.close()
+    db.close()
+  })
+  const real=globalThis.fetch
+  const api=(path,method='GET',body,headers={})=>real(
+    'http://127.0.0.1:'+server.address().port+'/api/games'+path,
+    {method,body:JSON.stringify(body),headers:{'Content-Type':'application/json',...headers}}
+  )
+  let pending, calls=0, broken=false
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    assert.equal(url,'https://mock.invalid/v1/chat/completions')
+    calls++
+    if (broken) return Response.json({error:{message:'secret body'}},{status:401})
+    if(calls===1) return Response.json({
+      choices:[{message:{content:'我决定空刀。{"action":"pass","target":5}'}}],
+      usage:{prompt_tokens:14, completion_tokens:15},
+    })
+    pending=opts.signal
+    return new Promise(()=>{})
+  })
+  const config = {gameType:'werewolf', playerCount:5, playerModels:Array(5).fill(id)}
+  async function create(){
+    const r=await api('/run','POST',config)
+    assert.equal(r.status,200)
+    const {gameId}=await r.json()
+    return gameId
+  }
+
+  // Fire just the heartbeat on demand while leaving real request timers in place.
+  const startInterval=globalThis.setInterval
+  let pulse, timer
+  const cleared = new Set()
+  const clear = globalThis.clearInterval
+  t.mock.method(globalThis,'clearInterval',handle=>{cleared.add(handle);clear(handle)})
+  t.mock.method(globalThis,'setInterval',(fn,ms,...args)=>{
+    const handle=startInterval(fn,ms,...args)
+    if(ms===15000) { pulse=fn;timer=handle }
+    return handle
+  })
+  const recording=await create()
+  assert(pending && !pending.aborted)
+  const route='/'+recording
+  const stream=await api(route+'/stream')
+  const reader=stream.body.getReader()
+  let data=''
+  async function readUntil(match){
+    while (!data.includes(match)){
+      const chunk=await reader.read()
+      if (chunk.done) break
+      data+=new TextDecoder().decode(chunk.value)
+    }
+    assert(data.includes(match))
+  }
+  await readUntil('game_start')
+  pulse()
+  await readUntil(': heartbeat')
+  assert.equal((await api(route+'/stop','POST')).status,200)
+  await readUntil('event: done')
+  assert(pending.aborted)
+  assert(!getGameControl(recording))
+  assert.equal(getGame(recording).win_reason,'stopped_by_user')
+  assert(cleared.has(timer))
+  const replay=await (await api(route+'/stream')).text()
+  assert(replay.includes('game_start') && replay.includes('stopped_by_user'))
+  const resumed=await (await api(route+'/stream','GET',undefined,{'Last-Event-ID':'1'})).text()
+  assert(!resumed.includes('game_start') && resumed.includes('event: done'))
+  const sessions=await (await api(route+'/sessions')).json()
+  assert.equal(sessions.players.length,5)
+  assert(Object.keys(sessions.sessions).length>0)
+  assert(getGameLogs(recording).every(e=>e.type!=='heartbeat'))
+  assert.equal((await api(route,'DELETE')).status,200)
+  assert.equal((await api(route+'/stream')).status,404)
+
+  broken=true
+  const before=calls
+  const failure=await create()
+  assert.equal(calls-before,2)
+  assert.equal(getGame(failure).win_reason,'provider_error')
+  const detail=getGameLogs(failure).find(e=>e.type==='provider_error')
+  assert.equal(detail.status,401)
+  assert(detail.message.includes('mockstudio') && detail.message.includes('kimi-k3'))
+  assert(!detail.message.includes('secret body'))
+})

@@ -12,9 +12,9 @@ const DB_PATH = join(__dirname, '..', 'data', 'games.db');
 
 let db;
 
-export function getDb() {
+export function getDb(path = DB_PATH) {
   if (!db) {
-    db = new Database(DB_PATH);
+    db = new Database(path);
     db.pragma('journal_mode = WAL');
     initSchema();
   }

@@ -128,6 +128,7 @@ export function useGameSSE() {
           state.value.status = 'running'
           if (data.gameType) state.value.gameType = data.gameType
         }
+        if (data.type === 'provider_error') state.value.errorMessage = data.message
         if (data.type === 'game_paused') state.value.status = 'paused'
         if (data.type === 'game_resumed') state.value.status = 'running'
 

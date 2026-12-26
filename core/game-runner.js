@@ -1,4 +1,4 @@
-import { registerLimits, releaseLimits, BudgetExceeded } from './game-limits.js';
+import { ProviderFailure, registerLimits, releaseLimits, BudgetExceeded } from './game-limits.js';
 /**
  * Generic Game Runner
  * Orchestrates any turn-based game with LLM players.
@@ -20,7 +20,7 @@ export function resumeGame(gameId) {
   const ctrl = gameControls.get(gameId);
   if (ctrl && ctrl.paused) {
     ctrl.paused = false;
-    if (ctrl.resumeResolve) { ctrl.resumeResolve(); ctrl.resumeResolve = null; }
+    if (ctrl.resumeResolve) { ctrl.resumeResolve(); ctrl.resumeResolve = null; ctrl.resumePromise = null; }
   }
 }
 
@@ -32,7 +32,7 @@ export function stopGame(gameId) {
     ctrl.controller.abort(new Error('GAME_STOPPED'));
     ctrl.onStop?.();
     ctrl.paused = false;
-    if (ctrl.resumeResolve) { ctrl.resumeResolve(); ctrl.resumeResolve = null; }
+    if (ctrl.resumeResolve) { ctrl.resumeResolve(); ctrl.resumeResolve = null; ctrl.resumePromise = null; }
   }
 }
 
@@ -55,6 +55,13 @@ export async function runGame(gamePlugin, options = {}) {
   const control = {
     paused: false, stopped: false, resumeResolve: null,
     controller: new AbortController(), onStop: options.onStop,
+  };
+  control.failures = new Map();
+  control.waitForResume = async () => {
+    while (control.paused && !control.stopped) {
+      control.resumePromise ??= new Promise(resolve => { control.resumeResolve = resolve; });
+      await control.resumePromise;
+    }
   };
   game.signal = control.controller.signal;
   gameControls.set(game.id, control);
@@ -108,7 +115,7 @@ export async function runGame(gamePlugin, options = {}) {
       // Check pause: wait until resumed
       if (control.paused) {
         onEvent({ type: 'game_paused', round: game.round });
-        await new Promise(resolve => { control.resumeResolve = resolve; });
+        await control.waitForResume();
         if (control.stopped) { gamePlugin.forceEnd(game, 'stopped_by_user'); break; }
         onEvent({ type: 'game_resumed', round: game.round });
       }
@@ -136,13 +143,25 @@ export async function runGame(gamePlugin, options = {}) {
             if (control.stopped) throw new Error('GAME_STOPPED');
             if (control.paused) {
               onEvent({ type: 'game_paused', round: game.round });
-              await new Promise(resolve => { control.resumeResolve = resolve; });
+              await control.waitForResume();
               if (control.stopped) throw new Error('GAME_STOPPED');
               onEvent({ type: 'game_resumed', round: game.round });
             }
           },
         });
       } catch (err) {
+        if (err instanceof ProviderFailure) {
+          const event = {
+            type: 'provider_error', round: game.round, provider: err.provider,
+            model: err.model, status: err.status, message: err.message,
+          };
+          game.providerError = event;
+          game.log.push(event);
+          onEvent(event);
+          gamePlugin.forceEnd(game, 'provider_error');
+          game.errorStatus = true;
+          break;
+        }
         if (err instanceof BudgetExceeded) {
           gamePlugin.forceEnd(game, 'token_budget');
           break;
@@ -196,6 +215,7 @@ export async function runGame(gamePlugin, options = {}) {
     return game;
   } finally {
     control.controller.abort();
+    control.failures.clear();
     releaseLimits(game.id);
     clearGameSessions(game.id);
     clearTokenUsage(game.id);

@@ -7,7 +7,7 @@
 import express, { Router } from 'express';
 import { EventEmitter } from 'events';
 import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
+import { dirname, join, resolve } from 'path';
 import * as db from './db.js';
 import { runGame, pauseGame, resumeGame, stopGame, listRunningGames } from '../core/game-runner.js';
 import { invalidateProvider, setKeyLookup } from '../core/llm-client.js';
@@ -182,47 +182,64 @@ api.get('/games/:id/logs', (req, res) => {
 
 // SSE stream for a game (live or replay buffered events)
 api.get('/games/:id/stream', (req, res) => {
-  const active = activeGames.get(req.params.id);
-  if (!active) {
-    return res.status(404).json({ error: '该对局已结束或不存在' });
+  const id = req.params.id;
+  const active = activeGames.get(id);
+  // A stopped game may be replayed after process restart or cache eviction.
+  const stored = !active && db.getGame(id);
+  if (!active && (!stored || stored.status === 'running')) {
+    return res.status(404).json({ error: '找不到可回放的对局' });
   }
-
+  const events = active ? active.events : db.getGameLogs(id);
+  const done = active ? active.doneData : {
+    id, status: stored.status, gameType: stored.game_type, providerError: events.find(e=>e.type==='provider_error'),
+    winner: stored.winner, winReason: stored.win_reason, rounds: stored.rounds,
+    players: stored.players, tokensInput: stored.tokens_input, tokensOutput: stored.tokens_output,
+    tokensCacheRead: stored.tokens_cache_read, tokensCacheWrite: stored.tokens_cache_write,
+    tokensTotalSent: stored.tokens_total_sent, apiCalls: stored.api_calls,
+  };
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-cache, no-transform',
+    'X-Accel-Buffering': 'no',
     'Connection': 'keep-alive',
   });
+  res.flushHeaders();
 
+  // Event IDs let native EventSource reconnect without duplicating the log.
+  const last = Number(req.get('Last-Event-ID'));
+  let cursor = Number.isSafeInteger(last) && last > 0 && last <= events.length ? last : 0;
   const send = (event, data) => {
-    try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch {}
+    if (res.destroyed || res.writableEnded) return;
+    const seq = event === 'game' ? 'id: ' + (++cursor) + '\n' : '';
+    res.write(seq + 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
   };
-
-  // Send all buffered events (catch up)
-  for (const evt of active.events) {
-    send('game', evt);
-  }
-
-  // If game already finished, send done and close
-  if (active.finished) {
-    send('done', active.doneData);
+  for (const event of events.slice(cursor)) send('game', event);
+  if (!active || active.finished) {
+    send('done', done);
     res.end();
     return;
   }
 
-  // Listen for new events
-  const onEvent = (data) => send('game', data);
-  const onDone = (data) => { send('done', data); res.end(); };
-  const onError = (data) => { send('error', data); res.end(); };
-
+  // SSE comments keep the socket active without adding a frame to recordings.
+  const heartbeat = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(': heartbeat\n\n');
+  }, 15000);
+  heartbeat.unref();
+  const onEvent = event => send('game',event);
+  const onDone = data => { send('done',data); res.end(); };
+  const onError = data => { send('error',data); res.end(); };
   active.emitter.on('event', onEvent);
   active.emitter.once('done', onDone);
   active.emitter.once('error', onError);
 
-  req.on('close', () => {
+  const cleanup = () => {
+    clearInterval(heartbeat);
     active.emitter.off('event', onEvent);
     active.emitter.off('done', onDone);
     active.emitter.off('error', onError);
-  });
+  };
+  res.once('close', cleanup);
+  res.once('finish', cleanup);
 });
 
 // Start a new game (returns gameId immediately)
@@ -322,7 +339,7 @@ api.post('/games/run', async (req, res) => {
     ...wolfOptions,
     onStop: () => {
       clearInterval(saveInterval);
-      if (gameRef) activeGames.delete(gameRef.id);
+      activeGame.stopped = true;
     },
     onEvent: (event) => {
       // Capture gameId from game_start
@@ -386,6 +403,7 @@ api.post('/games/run', async (req, res) => {
       tokensCacheWrite: tokens.cacheWrite || 0,
       tokensTotalSent: tokens.totalSent || 0,
       apiCalls: tokens.calls,
+      providerError: game.providerError,
     };
 
     activeGame.finished = true;
@@ -393,7 +411,9 @@ api.post('/games/run', async (req, res) => {
     emitter.emit('done', doneData);
 
     // Clean up after 5 minutes (let late joiners catch up)
-    if (activeGames.has(game.id)) setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
+    if (!activeGame.stopped) {
+      setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
+    }
   }).catch(err => {
     clearInterval(saveInterval);
     if (gameRef) db.saveGame(gameRef);
@@ -481,7 +501,7 @@ api.post('/games/battle', async (req, res) => {
       ...wolfOptions,
       onStop: () => {
         clearInterval(saveInterval);
-        if (gameRef) activeGames.delete(gameRef.id);
+        activeGame.stopped = true;
       },
       onEvent: (event) => {
         if (event.type === 'game_start' && event.gameId) {
@@ -528,11 +548,14 @@ api.post('/games/battle', async (req, res) => {
         tokensCacheWrite: tokens.cacheWrite || 0,
         tokensTotalSent: tokens.totalSent || 0,
         apiCalls: tokens.calls,
+        providerError: game.providerError,
       };
       activeGame.finished = true;
       activeGame.doneData = doneData;
       emitter.emit('done', doneData);
-      if (activeGames.has(game.id)) setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
+      if (!activeGame.stopped) {
+        setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
+      }
     }).catch(err => {
       clearInterval(saveInterval);
       if (gameRef) db.saveGame(gameRef);
@@ -587,7 +610,10 @@ api.delete('/games/:id', (req, res) => {
   if (running.some(g => g.id === req.params.id)) {
     return res.status(400).json({ error: '请先停止正在运行的对局。' });
   }
+  const entry = activeGames.get(req.params.id);
+  if (entry && !entry.finished) return res.status(409).json({error:'正在保存对局，请稍后重试。'});
   const deleted = db.deleteGame(req.params.id);
+  if (deleted) activeGames.delete(req.params.id);
   if (!deleted) return res.status(404).json({ error: '找不到对局' });
   res.json({ ok: true, deleted: 1 });
 });
@@ -602,7 +628,11 @@ api.delete('/games', (req, res) => {
   if (running.length > 0) {
     return res.status(400).json({ error: `${running.length} 局正在进行，请先停止。` });
   }
+  if ([...activeGames.values()].some(game => !game.finished)) {
+    return res.status(409).json({error:'正在保存对局，请稍后重试。'});
+  }
   const count = db.deleteUnfinishedGames();
+  for (const id of activeGames.keys()) if (!db.getGame(id)) activeGames.delete(id);
   res.json({ ok: true, deleted: count });
 });
 
@@ -628,6 +658,11 @@ api.get('/games/:id/sessions', (req, res) => {
     }))});
   }
   
+  const saved = db.getGame(req.params.id);
+  if (saved) {
+    const players = saved.players.map((p,index) => ({...p,index}));
+    return res.json({sessions:saved.session_stats || {}, players});
+  }
   res.json({ sessions: {}, players: [] });
 });
 
@@ -755,8 +790,13 @@ app.get('/{*splat}', (req, res) => {
   res.sendFile(join(__dirname, '..', 'public', 'index.html'));
 });
 
-app.listen(PORT, '0.0.0.0', () => {
-  console.log(`ArenAI running on http://localhost:${PORT}`);
-  console.log(`Available games: ${Object.keys(GAME_PLUGINS).join(', ')}`);
-  db.getDb();
-});
+export { app };
+
+// Importing the application for tests should not bind the normal recording port.
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ArenAI running on http://localhost:${PORT}`);
+    console.log(`Available games: ${Object.keys(GAME_PLUGINS).join(', ')}`);
+    db.getDb();
+  });
+}

@@ -126,3 +126,60 @@ test('密钥相同尾缀时 Claude 与 Google 都使用更新后的密钥', asyn
   }
   assert.deepEqual(calls,['first-same-tail','next-same-tail','first-same-tail','next-same-tail'])
 })
+
+
+test('推理和缓存按服务商总数去重，兼容只给总量或无用量的回复', async t=>{
+  const options = compatible(t)
+  const meterCases = [
+    {usage:{prompt_tokens:80,completion_tokens:60,completion_tokens_details:{reasoning_tokens:51}}, expected:140},
+    {usage:{prompt_tokens:80,completion_tokens:9,total_tokens:140}, expected:140},
+    {usage:{input_tokens:80,reasoning_tokens:51}, expected:53+80},
+    {usage:{total_tokens:140},expected:140},
+    {usage:{prompt_tokens:80,completion_tokens:60,prompt_tokens_details:{cached_tokens:45}},expected:140},
+    {usage:{},estimated:true},
+  ]
+  let usage
+  t.mock.method(globalThis,'fetch',async ()=>Response.json({
+    choices:[{message:{content:'正常答'}}],usage,
+  }))
+  for (const item of meterCases){
+    usage = item.usage
+    await askLLM(options)
+    const bill = getTokenUsage(options.gameId)
+    if(item.estimated) assert(bill.input>0 && bill.output>0 && bill.estimated)
+    else assert.equal(bill.totalSent + bill.output, item.expected)
+    clearTokenUsage(options.gameId)
+  }
+})
+
+test('失败请求若有使用量按真实数字计费，否则按输入长度估算，绝不重复记账',async t=>{
+  const opts = compatible(t)
+  let calls=0
+  t.mock.method(globalThis,'fetch',async ()=>{
+    calls++
+    if (calls===1) return Response.json({usage:{prompt_tokens:12,completion_tokens:8}},
+      {status:429,headers:{'retry-after':'0'}})
+    throw new Error('断连')
+  })
+  await assert.rejects(askLLM(opts),/断连/)
+  const u=getTokenUsage(opts.gameId)
+  assert.equal(u.calls,2)
+  assert(u.input>12 && u.estimated)
+  assert.equal(u.output,8)
+  clearTokenUsage(opts.gameId)
+})
+
+
+test('失败与重试都有成本，网关不报用量时估算推理文本但不将推理暴露给游戏', async t=>{
+  const opts=compatible(t)
+  let n=0
+  t.mock.method(globalThis,'fetch',async()=>{
+    if (n++===0) return Response.json({error:{message:'busy'}},{status:429,headers:{'retry-after':'0'}})
+    return Response.json({choices:[{message:{content:'过。',reasoning_content:'想'.repeat(150)}}]})
+  })
+  assert.equal(await askLLM(opts),'过。')
+  const bill=getTokenUsage(opts.gameId)
+  assert.equal(bill.calls,2)
+  assert(bill.estimated && bill.input>0 && bill.output>=100)
+  clearTokenUsage(opts.gameId)
+})

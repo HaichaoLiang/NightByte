@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { trimContext, contextMessages } from './session-manager.js';
-import { limitsFor, BudgetExceeded } from './game-limits.js';
+import { ProviderFailure, limitsFor, BudgetExceeded } from './game-limits.js';
 /**
  * Core LLM Client - Multi-provider
  * Supports Anthropic, OpenAI, Google, xAI, Moonshot.
@@ -206,16 +206,13 @@ async function callGeminiSession({ model, systemPrompt, messages, maxTokens, sig
     },
 });
 
-  const text = response.text || '';
   const usage = response.usageMetadata || {};
-
-  // Map Gemini usage to our unified format
   return {
-    text: text.trim(),
+    get text() { return (response.text || '').trim(); },
     usage: {
       input_tokens: usage.promptTokenCount || 0,
       output_tokens: (usage.candidatesTokenCount || 0) + (usage.thoughtsTokenCount || 0),
-      // Gemini implicit caching: cachedContentTokenCount
+      total_tokens: usage.totalTokenCount,
       prompt_tokens_details: {cached_tokens: usage.cachedContentTokenCount || 0},
     },
   };
@@ -326,7 +323,11 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
     const err = await response.text();
     const error = chatError(provider, response, err);
     error.status = response.status;
+    if (response.status === 403 && /concurren|rate[_ -]?limit|content[_ -]?(?:filter|policy|moderation)|safety|quota|并发|审核|限流|配额/i.test(err)) {
+      error.transient = true;
+    }
     error.headers = response.headers;
+    try { error.usage = JSON.parse(err)?.usage; } catch { /* HTML error page */ }
     throw error;
   }
 
@@ -336,7 +337,8 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
   const text = typeof msg?.content === 'string' ? msg.content.trim() : '';
   return {
     text,
-    usage: data.usage || { prompt_tokens: 0, completion_tokens: 0 },
+    usage: data.usage,
+    hiddenLength: typeof msg?.reasoning_content === 'string' ? msg.reasoning_content.length : 0,
   };
 }
 
@@ -364,6 +366,51 @@ function backoff(err) {
   return (Number.isFinite(ms) ? Math.max(0,ms) : 1000) + Math.floor(Math.random()*400);
 }
 
+function fatalStatus(error) {
+  const code = Number(error.status ?? error.statusCode ?? error.response?.status ??
+    error.error?.code ?? error.message?.match(/\b(401|403|404)\b/)?.[1]);
+  if (code === 403 && (error.transient || /concurren|rate[_ -]?limit|content[_ -]?filter|safety|并发|审核|限流/i.test(error.message))) return 0;
+  if ([401,403,404].includes(code)) return code;
+  if (code >= 400 && code <= 599) return 0;
+  if (/model_not_found|not_found_error|InvalidEndpointOrModel/i.test(error.message)) return 404;
+  if (error instanceof FatalLLMError || isFatalError(error)) return 401;
+  return 0;
+}
+
+// OpenAI-style completion_tokens includes reasoning. Only add it to *visible*
+// output when the provider omits that aggregate, or recover it from total_tokens.
+function meter(usage, inputChars, text = '', hiddenChars = 0) {
+  const bill = {...usage};
+  const total = Number(bill.total_tokens) || 0;
+  const reasoning = Number(bill.completion_tokens_details?.reasoning_tokens ||
+    bill.output_tokens_details?.reasoning_tokens || bill.reasoning_tokens) || 0;
+  const cached = (bill.cache_read_input_tokens || 0) + (bill.cache_creation_input_tokens || 0);
+  let input = Number(bill.input_tokens || bill.prompt_tokens || 0);
+  let output = Number(bill.output_tokens || bill.completion_tokens || 0);
+  const estimate = chars => Math.ceil(chars / 1.5);
+
+  if (total) {
+    // Preserve the authoritative total even for gateways reporting only a total.
+    if (!input && !output) {
+      output = Math.min(total, estimate(text.length) + (reasoning || estimate(hiddenChars)));
+    }
+    if (!input) input = Math.max(0,total-output-cached);
+    output = Math.max(output,total-input-cached);
+  } else {
+    if (!input && !cached) {
+      input = estimate(inputChars);
+      bill.estimated = true;
+    }
+    if (!output) {
+      output = estimate(text.length) + (reasoning || estimate(hiddenChars));
+      if (text || hiddenChars) bill.estimated = true;
+    }
+  }
+  bill.input_tokens = input;
+  bill.output_tokens = Math.max(output,reasoning);
+  return bill;
+}
+
 async function requestDecision({gameId, model, systemPrompt, messages, playerName, playerKey,
   parseResponse, retries, signal, maxTokens, session}) {
   const control = limitsFor(gameId);
@@ -374,35 +421,39 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
     model = resolved.model_id;
   }
   const provider = resolved?.provider_id || resolved || getProviderForModel(model);
-  const sent = messages.reduce((n,m)=>n+m.content.length, systemPrompt.length);
+  const record = (usage, text, hiddenLength) => {
+    const inputChars = messages.reduce((n,m)=>n+m.content.length, systemPrompt.length);
+    const counted = meter(usage, inputChars, text, hiddenLength);
+    if (session) trackSessionTokens(session, counted);
+    trackTokens(gameId, counted);
+    const totals = getTokenUsage(gameId);
+    if (!external?.aborted) control?.account(totals.totalSent + totals.output, !!totals.estimated);
+  };
   const convId = gameId + ':' + (playerKey || playerName);
   for (let attempt = 0; ; attempt++) {
+    if (control?.paused) await control.waitForResume();
     external?.throwIfAborted();
     const deadline = AbortSignal.timeout(90_000);
     const attemptSignal = external ? AbortSignal.any([external,deadline]) : deadline;
     const params = {signal:attemptSignal, model, provider, systemPrompt, messages, maxTokens, convId, playerName};
+    let accounted = false;
+    let result;
     try {
-      const result = await bounded(attemptSignal, () => {
+      result = await bounded(attemptSignal, () => {
         if (provider === 'anthropic') return callAnthropicSession(params);
         if (provider === 'google') return callGeminiSession(params);
         return callOpenAISession(params);
       });
-      external?.throwIfAborted();
-      // Some compatible gateways omit usage. Use a local estimate
-      // rather than letting all unmetered responses bypass the budget.
-      const counted = {...result.usage};
-      if (!(counted.input_tokens || counted.prompt_tokens || counted.total_tokens || counted.cache_read_input_tokens)) {
-        counted.input_tokens = Math.ceil(sent / 1.5);
-        counted.output_tokens = counted.output_tokens || counted.completion_tokens || Math.ceil((result.text || '').length / 1.5);
-        counted.estimated = true;
-      } else if (counted.total_tokens && !counted.prompt_tokens && !counted.input_tokens) {
-        counted.prompt_tokens = Math.max(0, counted.total_tokens - (counted.completion_tokens || counted.output_tokens || 0));
+      control?.failures.delete(provider);
+      // Bill each returned attempt once, including empty and malformed replies.
+      accounted = true;
+      let text;
+      try {
+        text = result.text;
+      } finally {
+        record(result.usage, text || '', result.hiddenLength);
       }
-      if (session) trackSessionTokens(session, counted);
-      trackTokens(gameId, counted);
-      const usage = getTokenUsage(gameId);
-      control?.account(usage.totalSent + usage.output, !!usage.estimated);
-      const text = result.text;
+      external?.throwIfAborted();
       if (!text) {
         const error = new Error('回复正文为空，请保留足够的正文输出空间。');
         error.correction = error.message;
@@ -412,13 +463,26 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
       if (session) addAssistantMessage(session, text);
       return parsed;
     } catch (err) {
+      if (err instanceof BudgetExceeded || err instanceof ProviderFailure) throw err;
+      if (!accounted) {
+        // A cancelled request may already have reached the gateway. Record
+        // the attempt, without allowing a budget exception to mask user stop.
+        record(err.usage ?? err.error?.usage, '', 0);
+      }
       external?.throwIfAborted();
-      if (err instanceof BudgetExceeded) throw err;
-      if (attempt >= Math.min(1,retries) || (err.status !== 403 && isFatalError(err))) throw err;
+      const status = fatalStatus(err);
+      if (control && status) {
+        const failures = (control.failures.get(provider) || 0) + 1;
+        control.failures.set(provider, failures);
+        if (failures >= 2) throw new ProviderFailure(provider, model, status);
+      } else if (control) {
+        control.failures.delete(provider);
+      }
+      if (attempt >= Math.min(1,retries) || (!control && status !== 403 && isFatalError(err))) throw err;
       if (err.correction) {
         const last = messages.at(-1);
         messages = [...messages.slice(0,-1), {...last, content:last.content+'\n上次输出错误：'+err.correction+'。请纠正，只输出合法 JSON。'}];
-      } else if (!deadline.aborted) {
+      } else if (!deadline.aborted && ![401,404].includes(status)) {
         const ms = backoff(err);
         if (ms > 90000) throw new Error('服务商要求等待超过90秒，本次跳过。');
         await delay(ms, undefined, {signal:external});

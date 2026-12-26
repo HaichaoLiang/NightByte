@@ -40,11 +40,26 @@ ${game.electMayor ? '首夜结算前竞选警长，竞选者全部发言后统�
 }
 
 function parse(text) {
-  const raw = String(text).trim().replace(/^```(?:json)?/i,'').replace(/```$/,'').trim()
-  try {
-    const data = JSON.parse(raw)
-    if (data && typeof data === 'object' && !Array.isArray(data)) return data
-  } catch { /* The second attempt gets a correction below. */ }
+  // Ignore prose and code fences. Braces inside escaped JSON strings do not
+  // end the response. Only the first complete object can determine an action.
+  const raw = String(text)
+  let start = -1, depth = 0, quoted = false
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]
+    if (!depth && c !== '{') continue
+    if (quoted && c === '\\') { i++; continue }
+    if (c === '"') quoted = !quoted
+    if (quoted) continue
+    if (c === '{') {
+      if (!depth) start = i
+      depth++
+    }
+    if (c !== '}') continue
+    if (--depth !== 0) continue
+    try {
+      return JSON.parse(raw.slice(start,i+1))
+    } catch { /* A brace-delimited aside can precede the JSON object. */ }
+  }
   invalid('上次输出无法解析，请只输出 JSON 对象')
 }
 
@@ -65,9 +80,10 @@ function validateReply(text, task) {
       !task.targets.includes(Number(reply.target)-1))) {
     invalid('上次 target 不合法，请填写本次允许的座号')
   }
-  if (!aimed.has(action) && reply.target != null && Number(reply.target) !== 0) {
-    invalid('本次动作无需指定目标，target 请填 0')
-  }
+  // Only target-bearing actions can select a player. Gateways often echo
+  // unrelated seat numbers when saving, speaking, passing or exploding.
+  if (!aimed.has(action)) reply.target = 0
+  if (reply.cancelPlan === true && task.canPlan) reply.explodeAfter = 0
   if (reply.explodeAfter != null && !/^\d+$/.test(String(reply.explodeAfter))) {
     invalid('explodeAfter 只能填座号或 0')
   }
@@ -79,7 +95,10 @@ function validateReply(text, task) {
 }
 
 export function outputLimit(model) {
-  return /gpt[-_. ]?[56]|(?:^|[/_-])o[134]|grok.*(?:reason|think)|deepseek|claude.*sonnet|reasoning|thinking/i.test(model) && !/non[-_]?reasoning/i.test(model) ? 6144 : 2048
+  const id = model.split('/').at(-1)
+  if (/non[-_]?reasoning/i.test(id)) return 2048
+  const reasoning = /gpt[-_. ]?[56]|(?:^|[_-])o[134]|kimi|grok|deepseek|sonnet|opus|haiku|reasoning|thinking/i
+  return reasoning.test(id) ? 6144 : 2048
 }
 
 // Observers see the complete stream. Each model only sees public events and its own mailbox.
@@ -87,6 +106,7 @@ export async function decide(game, i, task) {
   const player = game.players[i]
   task = {...task, aliveSeats:game.players.flatMap((p,j)=>p.alive ? [j+1] : [])}
   const history = game.history.slice(player.seen)
+  const plannedTarget = game.interrupts?.get(i)
   const prompt = [
     '第' + game.round + '轮。座号从1开始。' + game.players.map((p,j) => (j+1)+'号 '+p.name+(p.alive?'':'（出局）')+(game.mayor===j?'（警长）':'')).join('，'),
     ...history, ...player.inbox.map(t => '【仅你可见】' + t),
@@ -96,10 +116,16 @@ export async function decide(game, i, task) {
     game.enableThoughts ? `thought 只写私下判断和下一步计划，不要复述场面，不写流水账。严格限制在 ${thoughtLimit} 字内（含标点），不要超限，勿在 message 中泄露。` : '',
     'action 可选：' + task.actions.join(' / ') + '。target 填座号，合法编号：' + task.targets.map(t => t+1).join('、') + '。不选填 0。',
     task.interrupt ? '你可改用 explode 立即自爆。' : '',
-    task.canPlan ? '可在 explodeAfter 填指定座号，等其本日下一次公开发言后立即自爆。填 0 不新增计划；另填 cancelPlan:true 可取消旧计划。' : '',
+    task.canPlan && plannedTarget != null ? '你现有的自爆计划：等'+(plannedTarget+1)+'号发言后自爆。' : '',
+    task.canPlan ? 'explodeAfter 填指定座号，等其下一次公开发言结束时自爆。填 0 表示不新增计划，原计划仍有效。平票加赛（PK）时也可取消，取消在本次发言结束前生效。' : '',
+    task.canPlan ? '取消示例：'+JSON.stringify({
+      action:task.actions.includes('speak')?'speak':task.actions.includes('cancel')?'cancel':'pass',
+      message:task.actions.includes('speak')?'我来表水。':'',
+      target:0,explodeAfter:0,cancelPlan:true
+    }) : '',
     '格式：{"action":"动作","target":0,"message":"当前发言或理由"' +
       (game.enableThoughts ? ',"thought":"私下判断和下一步计划"' : '') +
-      (task.canPlan ? ',"explodeAfter":0' : '') + '}',
+      (task.canPlan ? ',"explodeAfter":0,"cancelPlan":false' : '') + '}',
   ].filter(Boolean).join('\n')
   // Consume the delta once, even on timeout. The second attempt reuses the
   // same prompt, and the player's next turn only gets newly delivered events.

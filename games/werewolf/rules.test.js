@@ -1,3 +1,4 @@
+import { pauseGame, resumeGame } from '../../core/game-runner.js'
 import { outputLimit } from './prompts.js'
 import { stopGame, getGameControl } from '../../core/game-runner.js'
 import { askLLMSession } from '../../core/llm-client.js'
@@ -513,11 +514,11 @@ test('女巫不能毒自己，空刀与守中使用相同提示', async () => {
   assert(clues[0].includes('没有可救目标'))
 })
 
-test('三人全平票互投且可自投，再次全平必定放逐一人',async () => {
+test('三人自投全平，PK 全弃票则无人出局',async () => {
   const g = fixture(5,(_,i,t)=>{
     if (t.kind==='vote') {
       assert(t.targets.includes(i))
-      return {action:'vote',target:i+1}
+      return g.log.some(e=>e.type==='runoff') ? {action:'pass'} : {action:'vote',target:i+1}
     }
     return {action:'pass'}
   })
@@ -525,8 +526,9 @@ test('三人全平票互投且可自投，再次全平必定放逐一人',async 
   g.phase = 'day'
   await step(g)
   assert.equal(g.log.filter(e=>e.type==='vote').length,6)
-  assert.equal(g.log.filter(e=>e.type==='elimination').length,1)
-  assert.equal(g.winner,'villager')
+  assert.equal(g.log.filter(e=>e.type==='elimination').length,0)
+  assert.equal(g.winner,null)
+  assert(g.log.some(e=>e.type==='no_elimination'))
 })
 
 test('全体候选人演讲结束后统一确认退水，退水者也有选票',async () => {
@@ -784,4 +786,218 @@ test('退水阶段所有候选人退水则无人当选，直接进入天亮结�
   assert.equal(g.log.filter(e=>e.type==='withdrawal').length,3)
   assert(!g.log.some(e=>e.type==='mayor_vote'))
   assert(g.log.some(e=>e.type==='dawn'))
+})
+
+
+test('三人全部同票且加赛确有票时才按座号裁决',async ()=>{
+  const g=fixture(5,(_,i,t)=>t.kind==='vote'?{action:'vote',target:i+1}:{action:'pass'})
+  g.players[2].alive=g.players[4].alive=false
+  g.phase='day'
+  await step(g)
+  assert.equal(g.log.filter(e=>e.type==='vote').length,6)
+  assert.equal(g.winner,'villager')
+  assert.equal(g.log.filter(e=>e.type==='elimination').length,1)
+})
+
+test('警选最后一狼自爆时先结算夜刀，猎人完成开枪后才判胜负',async ()=>{
+  const g=fixture(7,(_,i,t)=>{
+    if (t.kind==='mayor_candidacy' && i===0) return {action:'explode'}
+    if (t.kind==='shoot') return {action:'shoot',target:7}
+    return {action:'pass'}
+  })
+  g.players[1].alive=false
+  g.electMayor=true
+  g.phase='day'
+  g.pending=[{index:4,cause:'wolf'}]
+  await step(g)
+  const stages=g.log.map(e=>e.type)
+  assert(stages.indexOf('explosion')>=0)
+  assert(stages.indexOf('dawn')>stages.indexOf('explosion'))
+  assert(stages.indexOf('hunter_shot')>stages.indexOf('dawn'))
+  assert(!g.players[0].alive && !g.players[4].alive && !g.players[6].alive)
+  assert.equal(g.winner,'villager')
+  assert.deepEqual(g.pending,[])
+})
+
+test('PK 发言前可取消自己的旧自爆计划，提示词给出完整 JSON 示例',async t=>{
+  const g=fixture(7,(_,i,task)=>{
+    if (task.kind==='vote' && i===2) g.interrupts.set(0,0)
+    if (task.kind==='vote' && [2,3].includes(i)) return {action:'vote',target:i-1}
+    if (i===0 && task.kind==='pk') {
+      assert(task.canPlan)
+      return requestDecision(g,i,task)
+    }
+    return {action:'pass'}
+  })
+  let prompt
+  mockChat(t,(_,opts)=>{
+    prompt=JSON.parse(opts.body).messages.at(-1).content
+    return result('{"action":"speak","target":3,"cancelPlan":true,"message":"我改主意了。"}')
+  })
+  await step(g)
+  await step(g)
+  assert(prompt.includes('"cancelPlan":true'))
+  assert(g.log.some(e=>e.type==='explosion_expired' && e.message.includes('取消')))
+  assert(!g.log.some(e=>e.type==='explosion'))
+  clearGameSessions(g.id)
+})
+
+test('散文、代码围栏、引号和嵌套花括号解析出首个动作，救人、发言和自爆忽略多余座号', async t=>{
+  const answers = [
+    '我有解药，今晚用掉。'+JSON.stringify({action:'save',target:7,message:'有个 } 符号',note:{n:1}})+' 好了。{"action":"pass"}',
+    '分析完了。\n```json\n{"action":"speak","message":"我先过。","target":"无关"}\n```',
+    '现在该爆了 {"action":"explode","target":999} 就这样',
+  ]
+  let calls=0
+  mockChat(t,()=>result(answers[calls++]))
+  const g=fixture(7)
+  for(const action of ['save','speak','explode']){
+    const reply=await requestDecision(g,0,{kind:'discussion',actions:['save','speak','pass'],targets:[],interrupt:true})
+    assert.equal(reply.action,action)
+    assert.equal(reply.target,0)
+  }
+  assert.equal(calls,3)
+  clearGameSessions(g.id)
+})
+
+test('推理版本包含 Kimi K3、普通 Grok 和 Claude Opus/Haiku',()=>{
+  for(const id of ['moonshot/kimi-k3','xai/grok-4.3','anthropic/claude-opus-4-6','claude-haiku-4-5']){
+    assert.equal(outputLimit(id),6144)
+  }
+})
+
+
+test('配置错误按渠道累计，第二次立即熔断，事件带渠道和模型、无密钥和响应原文',async t=>{
+  for(const status of [401,403,404]){
+    let calls=0
+    const events=[]
+    mockChat(t,()=>{
+      calls++
+      return Response.json({error:{message:'private-key-do-not-echo'}},{status,headers:{'retry-after':'0'}})
+    })
+    const g=await runGame(ww,{playerCount:5,model:'bad-route',onEvent:e=>events.push(e)})
+    assert.equal(g.winReason,'provider_error')
+    assert.equal(calls,2)
+    assert.equal(g.tokenUsage.calls,2)
+    assert(g.tokenUsage.input>0 && g.tokenUsage.estimated)
+    const event=events.find(e=>e.type==='provider_error')
+    assert.equal(event.status,status)
+    assert(event.message.includes('bad-route')&&event.message.includes('openai'))
+    assert(!event.message.includes('private-key-do-not-echo'))
+    assert.equal(events.at(-1).reason,'provider_error')
+    t.mock.restoreAll()
+  }
+})
+
+test('同一渠道成功请求重置错误次数，第二次连续报错才熔断', async t=>{
+  const statuses = [401,200,403,401]
+  const calls=[]
+  setKeyLookup(p=>({api_key:'mock',base_url:'https://'+p+'.invalid/v1'}), id=>{
+    const [provider_id,model_id]=id.split('/')
+    return {provider_id,model_id}
+  })
+  t.after(()=>setKeyLookup(null,null))
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls.push(new URL(url).hostname)
+    const status=statuses.shift()
+    if(status===200) return result('{"action":"pass"}')
+    return Response.json({}, {status,headers:{'retry-after':'0'}})
+  })
+  const g=await runGame(ww,{playerCount:5,playerModels:Array(5).fill('route-b/test')})
+  assert.deepEqual(calls,Array(4).fill('route-b.invalid'))
+  assert.equal(g.winReason,'provider_error')
+})
+
+test('暂停期间挂起限流后的重试，继续后才发出第二次调用',async t=>{
+  let calls=0,id
+  let started
+  const first=new Promise(r=>started=r)
+  mockChat(t,async()=>{
+    if (++calls===1) {
+      pauseGame(id)
+      started()
+      return Response.json({error:{message:'rate limit'}},{status:429,headers:{'retry-after':'0'}})
+    }
+    return result('{"action":"pass"}',20,5)
+  })
+  const gamePromise=runGame(ww,{playerCount:5,tokenBudget:2500,onGameRef:g=>{id=g.id}})
+  await first
+  await new Promise(r=>setTimeout(r,500))
+  assert.equal(calls,1)
+  resumeGame(id)
+  const completed=await gamePromise
+  assert(calls>=2)
+  assert.equal(completed.winReason,'token_budget')
+})
+
+
+test('同桌两个渠道分别第一次配置报错时不会误合并触发熔断', async t=>{
+  const calls=[]
+  const routes=['route-a','route-b']
+  setKeyLookup(provider=>({api_key:'mock',base_url:'https://'+provider+'.invalid/v1'}),key=>{
+    const [provider_id,model_id]=key.split('/')
+    return {provider_id,model_id}
+  })
+  t.after(()=>setKeyLookup(null,null))
+  t.mock.method(globalThis,'fetch',async url=>{
+    calls.push(new URL(url).hostname)
+    return Response.json({error:{message:'unauthorized'}},{status:401})
+  })
+  const g=await runGame(ww,{playerCount:5,decide:async (game,i,t)=>{
+    if (calls.length) return {action:'pass'}
+    for (const channel of routes) {
+      await assert.rejects(askLLMSession({gameId:game.id,model:channel+'/same',systemPrompt:'test',userPrompt:'test',retries:0}),/401/)
+    }
+    return {action:'pass'}
+  },maxRounds:1})
+  assert.deepEqual(calls,['route-a.invalid','route-b.invalid'])
+  assert.equal(g.winReason,'max_rounds')
+  assert(!g.log.some(e=>e.type==='provider_error'))
+})
+
+
+test('未进入 PK 的狼也能在 PK 开始前取消旧计划',async ()=>{
+  const g=fixture(7,(_,i,t)=>{
+    if(t.kind==='discussion' && i===0) return {action:'speak',message:'听我说。'}
+    if(t.kind==='discussion' && i===1) return {action:'speak',message:'我等一等。',explodeAfter:1}
+    if(t.kind==='vote' && [2,3].includes(i)) return {action:'vote',target:i===2?1:5}
+    if(t.kind==='pk_plan') return {action:'cancel',cancelPlan:true}
+    return {action:'pass'}
+  })
+  await step(g)
+  await step(g)
+  assert(g.log.some(e=>e.type==='explosion_expired'&&e.message.includes('取消')))
+  assert(!g.log.some(e=>e.type==='explosion'))
+})
+
+
+test('403 明确是并发限流时两次失败跳过，下一位仍能正常行动',async t=>{
+  let calls=0
+  mockChat(t,()=>{
+    if (++calls<=2) return Response.json({error:{code:'concurrency_limit'}},{status:403,headers:{'retry-after':'0'}})
+    return result('{"action":"pass"}',100,50)
+  })
+  const g=await runGame(ww,{playerCount:5,tokenBudget:3500})
+  assert(calls>2)
+  assert.equal(g.log.filter(e=>e.type==='model_pass'&&e.reason.includes('403')).length,1)
+  assert.equal(g.winReason,'token_budget')
+})
+
+test('暂停时停止可以解除卡住的重试，防止下一次请求发送',async t=>{
+  let n=0,id
+  let paused
+  const first=new Promise(resolve=>paused=resolve)
+  mockChat(t,()=>{
+    n++
+    pauseGame(id)
+    paused()
+    return result('bad JSON')
+  })
+  const done=runGame(ww,{playerCount:5,onGameRef:g=>{id=g.id}})
+  await first
+  await new Promise(r=>setImmediate(r))
+  assert.equal(n,1)
+  stopGame(id)
+  assert.equal((await done).winReason,'stopped_by_user')
+  assert.equal(n,1)
 })
