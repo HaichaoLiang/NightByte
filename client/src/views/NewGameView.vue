@@ -183,7 +183,7 @@
 </template>
 
 <script setup>
-import { defaultTokenBudget } from '../../../games/werewolf/budget.js'
+import { defaultTokenBudget, defaultHistoryRounds } from '../../../games/werewolf/budget.js'
 import { lineup, roleNames } from '../../../games/werewolf/roles.js'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -259,7 +259,7 @@ const tokenBudget = computed({
   get: () => customBudget.value ?? suggestedBudget.value,
   set: value => { customBudget.value = value }
 })
-const historyRounds = ref(3)
+const historyRounds = ref(defaultHistoryRounds)
 const seatModels = ref([])
 const reuse = ref(false)
 const chosen = computed(() => seatModels.value.slice(0,playerCount.value))

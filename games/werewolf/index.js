@@ -3,7 +3,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 import * as engine from './engine.js'
 import { decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
 import { roleNames } from './roles.js'
-export { defaultTokenBudget } from './budget.js'
+export { defaultTokenBudget, defaultHistoryRounds } from './budget.js'
 export { validateOptions } from './engine.js'
 
 export const id = 'werewolf'

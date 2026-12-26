@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { defaultHistoryRounds } from './budget.js'
 import { lineup } from './roles.js'
 
 export const isWolf = role => role === 'werewolf' || role === 'wolf_king'
@@ -49,7 +50,7 @@ export function createGame(names, options = {}) {
     witchSelf: options.witchSelf || 'first', guardLast:null,
     antidote:true, poison:true, pending:[], enableThoughts:!!options.enableThoughts,
     intervalMs:options.intervalMs || 0, variant:options.variant || 'standard',
-    historyRounds:options.historyRounds ?? 3,
+    historyRounds:options.historyRounds ?? defaultHistoryRounds,
     winner:null, winReason:null
   }
 }
