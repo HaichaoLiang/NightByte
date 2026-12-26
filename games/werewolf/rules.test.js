@@ -12,6 +12,12 @@ import { runGame } from '../../core/game-runner.js'
 import assert from 'node:assert/strict'
 import test from "node:test"
 
+test('狼人杀按人数设置单局默认预算', () => {
+  assert.equal(ww.defaultTokenBudget(), 1_000_000)
+  for (const count of [5, 6, 7]) assert.equal(ww.defaultTokenBudget(count), 1_000_000)
+  for (const count of [8, 9, 10, 11, 12]) assert.equal(ww.defaultTokenBudget(count), 3_000_000)
+})
+
 for(const [n,w,g,c] of [[5,1,2,2],[6,2,2,2],[7,2,3,2],[8,3,3,2],[9,3,3,3],[10,3,4,3],[11,4,4,3],[12,4,4,4]]) test(`${n} 人盲抽后按座号独立行动直至胜负`, async () => {
  const models=Array.from({length:n},(_,i)=>'model'+i)
  const deck=lineup(n)

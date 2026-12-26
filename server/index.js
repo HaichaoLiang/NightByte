@@ -248,7 +248,7 @@ function wolfConfig(body) {
   if (body.gameType !== 'werewolf') return {}
   const { playerCount = 7, playerModels, variant, witchSelf, electMayor, intervalMs, names } = body
   const config = { playerModels, variant, witchSelf, electMayor, intervalMs,
-    tokenBudget: body.tokenBudget ?? 500000, historyRounds: body.historyRounds ?? 3 }
+    tokenBudget: body.tokenBudget ?? werewolf.defaultTokenBudget(playerCount), historyRounds: body.historyRounds ?? 3 }
   werewolf.validateOptions({ ...config, playerCount, names })
   if (playerModels) {
     const enabled = db.listEnabledModels()

@@ -65,7 +65,7 @@ export async function runGame(gamePlugin, options = {}) {
   };
   game.signal = control.controller.signal;
   gameControls.set(game.id, control);
-  const budget = options.tokenBudget ?? 500000;
+  const budget = options.tokenBudget ?? gamePlugin.defaultTokenBudget?.(game.players.length) ?? 500000;
   let warned = false;
   control.account = (used, estimated) => {
     const prefix = estimated ? '按当前估算，' : ''
