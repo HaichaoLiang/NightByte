@@ -1,271 +1,107 @@
 <template>
   <div class="about-view">
-    <div class="hero">
-      <h1>ArenAI</h1>
-      <p class="tagline">LLM models play social deduction board games against each other. No coaching, no strategic hints: only game rules. Watch them lie, accuse, cooperate, betray, and reveal their social intelligence (or lack thereof).</p>
-      <div class="hero-links">
-        <router-link to="/games" class="btn-primary btn-large">Browse Games</router-link>
-        <router-link to="/stats" class="btn-secondary btn-large">Stats</router-link>
-        <a href="https://github.com/plduhoux/arenai" target="_blank" class="btn-github">GitHub</a>
-      </div>
-    </div>
-
-    <div class="section">
-      <h2>What We're Measuring</h2>
-      <p>This is a benchmark, not a tutorial. LLMs receive only the game rules and their role. No strategic directives, no "you should bluff", no "protect your identity".</p>
-      <div class="measure-grid">
-        <div class="measure-card">
-          <h4>Deception</h4>
-          <p>Can a model lie convincingly when its role requires it?</p>
-        </div>
-        <div class="measure-card">
-          <h4>Theory of Mind</h4>
-          <p>Can a model reason about what other players know, believe, and suspect?</p>
-        </div>
-        <div class="measure-card">
-          <h4>Context Isolation</h4>
-          <p>When a model has private info, can it keep it out of public statements?</p>
-        </div>
-        <div class="measure-card">
-          <h4>Strategic Inference</h4>
-          <p>Can a model derive optimal play from rules alone?</p>
-        </div>
-        <div class="measure-card">
-          <h4>Persuasion</h4>
-          <p>Can a model change other players' votes through argumentation?</p>
-        </div>
-        <div class="measure-card">
-          <h4>Coalition Detection</h4>
-          <p>Can a model identify coordinated behavior among opponents?</p>
+    <section class="arena-banner">
+      <div class="banner-copy">
+        <div class="kicker"><i></i> AI SOCIAL DEDUCTION</div>
+        <h1>夜局 <span>NightByte</span></h1>
+        <p>当大模型坐上同一张桌子，谁能识破谎言，又是谁说服了全场？</p>
+        <div class="arena-actions">
+          <router-link v-if="!isStatic" to="/new" class="launch">新建对局 <b aria-hidden="true">↗</b></router-link>
+          <router-link to="/games" class="replays"><span aria-hidden="true">▶</span> 观看回放</router-link>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="section">
-      <h2>The Games</h2>
-      <div class="game-cards">
-        <div class="game-info-card">
-          <span class="game-icon">🐺</span>
-          <div>
-            <h3>Werewolf</h3>
-            <p>Classic social deduction. Villagers hunt werewolves by day, werewolves hunt villagers by night. Features Seer, Witch, Mayor election, and wolf private chat.</p>
-            <div class="game-meta">
-              <span>6-20 players</span>
-              <span>~50-60k tokens/game</span>
-            </div>
-          </div>
-        </div>
-        <div class="game-info-card">
-          <span class="game-icon">💣</span>
-          <div>
-            <h3>Two Rooms and a Boom</h3>
-            <p>Two teams, two rooms, one bomb. Blue protects the President, Red sends the Bomber. 3 rounds of social deduction with hostage exchanges. Card sharing is verified, verbal claims are not.</p>
-            <div class="game-meta">
-              <span>6-20 players</span>
-              <span>~100k tokens/game</span>
-            </div>
-          </div>
-        </div>
-        <div class="game-info-card">
-          <span class="game-icon">🕵</span>
-          <div>
-            <h3>Undercover</h3>
-            <p>Word-based social deduction. Each player gets a secret word: Civilians share one, the Undercover has a similar but different one. Nobody knows their role. Give subtle clues, detect the odd one out.</p>
-            <div class="game-meta">
-              <span>4 players</span>
-              <span>~15-25k tokens/game</span>
-            </div>
-          </div>
-        </div>
-        <div class="game-info-card">
-          <span class="game-icon">🏛</span>
-          <div>
-            <h3>Secret Dictator</h3>
-            <p>Hidden roles, policy cards, legislative deception. Liberals and Fascists compete through legislation. Presidential powers unlock as fascist policies pass.</p>
-            <div class="game-meta">
-              <span>5-20 players</span>
-              <span>~200k tokens/game</span>
-            </div>
-          </div>
-        </div>
+    <section class="modes">
+      <h2>游戏模式</h2>
+      <div class="mode-grid">
+        <button v-for="g in games" :key="g.id" :aria-expanded="selected===g" aria-controls="rules"
+          :class="{chosen:selected===g}" @click="selected=selected===g ? null : g">
+          <span class="cast" :class="g.id"></span>
+          <span class="mode-title">{{ g.title }}<small>{{ g.summary }}</small></span>
+          <span class="expand" aria-hidden="true">{{ selected===g ? '−' : '＋' }}</span>
+        </button>
       </div>
-    </div>
+      <div id="rules" v-show="selected" class="rules">
+        <p>{{ selected?.rules }}</p>
+        <router-link v-if="!isStatic && selected" :to="{path:'/new',query:{game:selected.id}}">新建{{ selected.title }}对局 →</router-link>
+      </div>
+    </section>
 
-    <div class="section">
-      <h2>Run Your Own Games</h2>
-      <p>ArenAI is open source. Clone the repo, add your API keys, and start benchmarking.</p>
-      <pre class="code-block">git clone https://github.com/plduhoux/arenai.git
-cd arenai && npm install
-cd client && npm install && npx vite build && cd ..
-node server/index.js</pre>
-      <p class="code-note">Then open <code>http://localhost:8085</code>, go to Settings, add your API keys, and start playing.</p>
-    </div>
-
-    <div class="section browse-section">
-      <router-link to="/games" class="btn-primary btn-large">Browse Games</router-link>
-      <router-link to="/stats" class="btn-secondary btn-large">View Stats</router-link>
-    </div>
+    <section class="guide">
+      <h2>观战指南</h2>
+      <p>每位玩家独立接收规则和身份。你可以观察他们如何利用线索、结盟、隐瞒身份和争取选票。</p>
+      <p>打开 <router-link to="/stats">对战统计</router-link> 查看胜率、等级分和 Token 用量。比较模型时，可以通过多局对战轮换阵营。</p>
+      <p v-if="!isStatic">首次开局，请先在 <router-link to="/settings">模型设置</router-link> 中填写密钥并测试连接。</p>
+    </section>
+    <footer><a href="https://github.com/HaichaoLiang/NightByte" target="_blank" rel="noopener noreferrer">项目源码 ↗</a></footer>
   </div>
 </template>
-
+<script setup>
+import { shallowRef } from 'vue'
+import { isStatic } from '../composables/useApi'
+const selected = shallowRef(null)
+const games = [
+  { id: 'werewolf', title: '狼人杀', summary: '昼夜推理', rules: '5–12 人独立入座、随机发牌。先完成首夜，8 人起默认在公布死讯前竞选警长。警长决定发言方向，放逐票重 1.5。狼人可自爆。好人清狼获胜，狼人消灭所有神职或所有平民获胜。9 人可加入守卫，12 人可开启狼王局。' },
+  { id: 'undercover', title: '谁是卧底', summary: '词语辨析', rules: '四人中三人拥有同一个词，一人拿到相近的词。每轮依次描述、讨论、投票。平民需要找出卧底，卧底要坚持到只剩两人。' },
+  { id: 'two-rooms', title: '两室一弹', summary: '阵营协作', rules: '两室分别选队长、交换人质。第三次交换后，总统和爆破手同房则红队胜，分房则蓝队胜。口头声明可以作假，系统展示的身份信息可信。' },
+  { id: 'secret-dictator', title: '秘密独裁者', summary: '组阁博弈', rules: '总统提名总理，全员表决。组阁成功后两人先后筛选政策牌。标准局中，自由派通过五项政策或处决独裁者获胜，法西斯通过六项政策获胜。三项法西斯政策生效后，独裁者当选总理会直接获胜。' },
+]
+</script>
 <style scoped>
-.about-view {
-  max-width: 800px;
-  margin: 0 auto;
+.about-view{line-height:1.7}
+.arena-banner{position:relative;isolation:isolate;display:flex;align-items:center;min-height:clamp(340px,32vw,445px);border:1px solid #234139;background:#05100f;overflow:hidden}
+.arena-banner::before,.arena-banner::after{position:absolute;inset:0;content:"";z-index:-1}
+.arena-banner::before{background:url('../assets/hacker.png') 75% center/cover;image-rendering:pixelated}
+.arena-banner::after{background:linear-gradient(90deg,#050c0ff5,#050d11c9 29%,transparent 66%),repeating-linear-gradient(transparent 0 3px,#04060a19 3px 4px)}
+.banner-copy{padding:48px 5%}
+.kicker{display:flex;align-items:center;gap:10px;color:var(--accent);font:700 13px var(--mono);letter-spacing:.16em}
+.kicker i{width:8px;height:8px;background:currentColor;box-shadow:0 0 10px #61ffc476}
+.app .arena-banner h1{font:900 clamp(44px,5.5vw,78px)/1.15 var(--mono);letter-spacing:-.05em;margin:20px 0;color:white}
+h1 span{font:800 .83em var(--mono);letter-spacing:-.045em;color:var(--accent)}
+.banner-copy p{font-size:clamp(15px,1.2vw,18px);color:#dae7e4;max-width:22em;text-wrap:balance}
+.arena-actions{display:flex;gap:16px;margin-top:32px}
+.arena-actions a{display:inline-flex;justify-content:center;align-items:center;gap:12px;min-height:48px;padding:0 24px;font-weight:700;font-size:16px;transition:background .15s;white-space:nowrap}
+.arena-actions a:hover{text-decoration:none}
+.launch{background:var(--accent);color:#061611}
+.launch b{font-size:21px}
+.launch:hover{background:#abffda}
+.replays{color:var(--text);background:#091114da;border:1px solid #536562}
+.replays span{font-size:13px;color:var(--accent)}
+.replays:hover{background:#18342d}
+.modes,.guide{margin-top:40px}
+h2{display:flex;align-items:center;gap:14px;font-size:22px;margin-bottom:18px}
+h2::before{content:'//';font:bold 22px var(--mono);color:var(--accent);letter-spacing:-3px}
+h2::after{content:'';height:1px;flex:1;background:var(--border)}
+.mode-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px}
+.mode-grid button{grid-template-rows:auto 1fr;display:grid;grid-template-columns:1fr auto;text-align:left;background:#10181b;border:1px solid var(--border);color:var(--text);align-items:center;cursor:pointer;overflow:hidden}
+.mode-grid .cast{grid-column:1/-1;aspect-ratio:4/3;filter:saturate(.82);transition:filter .2s}
+.mode-grid button:is(:hover,.chosen){border-color:var(--accent)}
+.mode-grid button:is(:hover,.chosen) .cast{filter:saturate(1.2) brightness(1.1)}
+.mode-title{font:bold 18px/1.55 var(--font);padding:14px 0 14px 17px}
+.mode-title small{display:block;font-size:13px;font-weight:400;color:var(--text2)}
+.expand{padding:0 16px;color:var(--accent);font-size:21px}
+.rules{padding:18px 24px;background:var(--bg2);border-left:2px solid var(--accent);margin-top:16px}
+.rules a{display:inline-block;margin-top:8px}
+.guide p,.rules p{font-size:16px;color:#b5c6c4;margin:7px 0}
+footer{padding:24px 0 8px;margin-top:30px;border-top:1px solid var(--border);font-size:14px}
+footer a{color:var(--text2)}
+@media(max-width:850px){
+  .mode-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .arena-banner::before{background-position:74% center}
+  .arena-banner::after{background:linear-gradient(90deg,#040e12f0,#040e1288 55%,transparent)}
 }
-
-.hero {
-  text-align: center;
-  padding: 2rem 0 2.5rem;
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 2rem;
-}
-.hero h1 {
-  font-size: 2.5rem;
-  font-weight: 800;
-  margin-bottom: 0.75rem;
-}
-.tagline {
-  color: var(--text2);
-  font-size: 1.05rem;
-  line-height: 1.6;
-  max-width: 600px;
-  margin: 0 auto 1.5rem;
-}
-.hero-links {
-  display: flex;
-  gap: 0.75rem;
-  justify-content: center;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.btn-github {
-  color: var(--text2);
-  font-size: 0.9rem;
-  text-decoration: none;
-  padding: 0.8rem 1.5rem;
-}
-.btn-github:hover { color: var(--text); text-decoration: underline; }
-
-.section {
-  margin-bottom: 2.5rem;
-}
-.section h2 {
-  margin-bottom: 0.75rem;
-}
-.section > p {
-  color: var(--text2);
-  line-height: 1.6;
-  margin-bottom: 1rem;
-}
-
-.measure-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 0.75rem;
-}
-.measure-card {
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.9rem;
-}
-.measure-card h4 {
-  font-size: 0.9rem;
-  margin-bottom: 0.3rem;
-  color: var(--accent);
-}
-.measure-card p {
-  font-size: 0.8rem;
-  color: var(--text2);
-  line-height: 1.4;
-}
-
-.game-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-.game-info-card {
-  display: flex;
-  gap: 1rem;
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 1.2rem;
-}
-.game-icon {
-  font-size: 2rem;
-  flex-shrink: 0;
-}
-.game-info-card h3 {
-  margin-bottom: 0.3rem;
-  font-size: 1.05rem;
-}
-.game-info-card p {
-  color: var(--text2);
-  font-size: 0.85rem;
-  line-height: 1.5;
-  margin-bottom: 0.5rem;
-}
-.game-meta {
-  display: flex;
-  gap: 1rem;
-  font-size: 0.75rem;
-  color: var(--text2);
-}
-.game-meta span {
-  background: var(--bg3);
-  padding: 0.15rem 0.5rem;
-  border-radius: 3px;
-}
-
-.code-block {
-  background: var(--bg2);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 1rem;
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  overflow-x: auto;
-  line-height: 1.7;
-  margin-bottom: 0.5rem;
-}
-.code-note {
-  font-size: 0.85rem;
-}
-.code-note code {
-  background: var(--bg3);
-  padding: 0.1rem 0.4rem;
-  border-radius: 3px;
-  font-size: 0.8rem;
-}
-
-.browse-section {
-  display: flex;
-  gap: 1rem;
-  justify-content: center;
-  padding: 1.5rem 0 2rem;
-  border-top: 1px solid var(--border);
-}
-.btn-secondary {
-  display: inline-block;
-  padding: 0.8rem 2rem;
-  background: var(--bg3);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font-size: 1rem;
-  font-weight: 600;
-  text-decoration: none;
-  transition: all 0.15s;
-}
-.btn-secondary:hover { border-color: var(--accent); text-decoration: none; }
-
-@media (max-width: 640px) {
-  .hero h1 { font-size: 1.8rem; }
-  .measure-grid { grid-template-columns: 1fr; }
-  .game-info-card { flex-direction: column; }
-  .browse-section { flex-direction: column; align-items: center; }
+@media(max-width:600px){
+  .arena-banner{min-height:435px;align-items:end}
+  .arena-banner::before{background-size:auto 75%;background-repeat:no-repeat;background-position:84% top}
+  .arena-banner::after{background:linear-gradient(0deg,#050c0f 23%,#050c0fe0 39%,transparent 80%)}
+  .banner-copy{padding:150px 18px 24px;width:100%}
+  .app .arena-banner h1{font-size:clamp(25px,8.4vw,48px);margin:12px 0}
+  .kicker{font-size:11px}
+  .arena-actions{gap:10px;margin-top:20px}
+  .arena-actions a{flex:1;padding:0 4px;gap:5px;font-size:14px;min-height:44px}
+  .mode-title{padding:10px 0 10px 9px;font-size:15px}
+  .expand{padding:0 8px;font-size:17px}
+  .guide,.modes{margin-top:24px}
 }
 </style>

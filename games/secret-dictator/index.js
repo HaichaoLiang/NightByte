@@ -16,13 +16,13 @@ import * as prompts from './prompts.js';
 
 
 export const id = 'secret-dictator';
-export const name = 'Secret Dictator';
-export const description = 'Social deduction game where Liberal and Fascist factions compete through legislation and deception.';
+export const name = '秘密独裁者';
+export const description = '隐藏阵营，通过组阁、投票和立法争夺胜利。';
 
 export const defaultConfig = {
   playerCount: 5,
-  names: ['Ada', 'Blaise', 'Claude', 'Dijkstra', 'Euler', 'Turing', 'Lovelace', 'Knuth', 'Hopper', 'Babbage', 'Ritchie', 'Liskov', 'Kernighan', 'Hoare', 'Backus', 'Gosling', 'Torvalds', 'Rossum', 'Wozniak', 'Hamilton'],
-  model: 'claude-sonnet-4-5',
+  names: ['阿辰', '小满', '林川', '安宁', '子墨', '青禾', '星野', '白露', '长风', '云舒', '北辰', '明月', '初夏', '江南', '晓雨', '小雪', '秋白', '清和', '春晓', '远山'],
+  model: 'claude-sonnet-4-6',
   terms: { liberal: 'Liberal', fascist: 'Fascist', dictator: 'Dictator' },
   enableThoughts: false,
   winPolicies: { liberal: 5, fascist: 6 }, // standard rules
@@ -101,9 +101,9 @@ async function phaseNomination(game, { onEvent }) {
   const ineligible = [];
   if (game.previousChancellorIndex !== null) ineligible.push(`${game.players[game.previousChancellorIndex].name} (ex-Chancellor)`);
   if (game.previousPresidentIndex !== null && engine.getAliveIndices(game).length > 5) ineligible.push(`${game.players[game.previousPresidentIndex].name} (ex-President)`);
-  const ineligibleStr = ineligible.length ? ` Ineligible: ${ineligible.join(', ')}.` : '';
+  const ineligibleStr = ineligible.length ? ` 无资格参选者： ${ineligible.join(', ')}.` : '';
 
-  narrate(onEvent, `Round ${game.round}: ${president.name} is President. They must nominate a Chancellor from ${eligible.length} eligible players.${ineligibleStr}`);
+  narrate(onEvent, `第 ${game.round} 轮，总统 ${president.name} 请从 ${eligible.length} 名候选人中提名总理。${ineligibleStr}`);
 
   onEvent({
     type: 'round_start',
@@ -128,10 +128,10 @@ async function phaseDiscussion(game, { onEvent, checkPause }) {
   const chancellor = game.players[game.currentChancellorCandidate];
 
   const discussionTurns = 2;
-  narrate(onEvent, `Discussion phase: ${alive.length} players debate the ${president.name}/${chancellor.name} government before voting. ${discussionTurns} discussion turn(s), players speak one at a time.`);
+  narrate(onEvent, `${alive.length} 名玩家就 ${president.name} 和 ${chancellor.name} 的组阁展开 ${discussionTurns} 轮讨论。`);
 
   for (let turn = 0; turn < discussionTurns; turn++) {
-    if (turn > 0) narrate(onEvent, `Discussion turn ${turn + 1}/${discussionTurns}.`);
+    if (turn > 0) narrate(onEvent, `第 ${turn + 1}/${discussionTurns} 次讨论。`);
 
     // Shuffle speaking order each turn
     const order = [...alive].sort(() => Math.random() - 0.5);
@@ -160,7 +160,7 @@ async function phaseVoting(game, { onEvent }) {
   const president = engine.getPresident(game);
   const chancellor = game.players[game.currentChancellorCandidate];
 
-  narrate(onEvent, `Election: all ${alive.length} players vote simultaneously (Ja/Nein) on the ${president.name}/${chancellor.name} government. Strict majority of Ja required to pass.`);
+  narrate(onEvent, `${alive.length} 名玩家同时表决，${president.name} 和 ${chancellor.name} 的组阁须获得过半赞成票。`);
 
   // SIMULTANEOUS VOTES: all players decide at the same time
   const votePromises = alive.map(i => prompts.getVote(game, i));
@@ -188,16 +188,16 @@ async function phaseVoting(game, { onEvent }) {
   if (lastElection?.passed) {
     // Check Dictator chancellor win condition
     if (game.winner && game.winReason === 'dictator_elected') {
-      narrate(onEvent, `The Dictator was elected Chancellor with 3+ fascist policies in play. Fascist victory!`);
+      narrate(onEvent, `已通过至少三项法西斯政策，独裁者当选总理，法西斯阵营获胜！`);
     } else {
-      narrate(onEvent, `Government elected. The President now draws 3 policy cards, discards 1, and passes 2 to the Chancellor who will enact 1.`);
+      narrate(onEvent, `组阁成功，总统抽三张弃一张，总理二选一。`);
     }
   } else {
     const tracker = game.electionTracker;
     if (tracker >= 3) {
-      narrate(onEvent, `Government rejected. Election tracker reached 3: the top card of the deck is enacted automatically (chaos).`);
+      narrate(onEvent, `连续三次组阁失败，自动执行牌堆顶的政策。`);
     } else {
-      narrate(onEvent, `Government rejected (${lastElection?.ja} Ja vs ${lastElection?.nein} Nein). Election tracker: ${tracker}/3. Presidency passes to the next player.`);
+      narrate(onEvent, `组阁失败，赞成 ${lastElection?.ja} 票，反对 ${lastElection?.nein} 票，失败进度 ${tracker}/3。`);
     }
   }
   onEvent({
@@ -225,7 +225,7 @@ async function phaseLegislative(game, { onEvent }) {
   const president = engine.getPresident(game);
   const chancellor = game.players[game.currentChancellorCandidate];
 
-  narrate(onEvent, `Legislative session: ${president.name} draws 3 cards, discards 1 secretly, passes 2 to ${chancellor.name} who plays 1. No communication allowed during this phase.`);
+  narrate(onEvent, `立法阶段，总统 ${president.name} 三选二交给总理 ${chancellor.name}，总理二选一，期间禁止交流。`);
 
   // President discards
   const { discardIndex, claim: presClaim } = await prompts.presidentDiscardChoice(game);
@@ -234,7 +234,7 @@ async function phaseLegislative(game, { onEvent }) {
 
   // Veto check: if 5+ fascist policies, chancellor can propose veto
   if (engine.isVetoUnlocked(game)) {
-    narrate(onEvent, `Veto power is active (5+ fascist policies). The Chancellor may propose to discard both cards. The President must agree for the veto to pass.`);
+    narrate(onEvent, `否决权已开启，总理可提议弃掉两张牌，需总统同意。`);
     const wantsVeto = await prompts.chancellorVetoChoice(game);
     if (wantsVeto) {
       engine.proposeVeto(game);
@@ -272,12 +272,12 @@ async function phasePower(game, { onEvent }) {
   const power = game.presidentialPower;
 
   const powerDescriptions = {
-    investigate: `Presidential power: ${president.name} secretly looks at one player's party membership card (not their role). They may lie about what they saw.`,
-    special_election: `Presidential power: ${president.name} chooses the next President. After that turn, the rotation returns to normal order.`,
-    peek: `Presidential power: ${president.name} secretly looks at the top 3 cards of the policy deck.`,
-    kill: `Presidential power: ${president.name} must execute a player. If the Dictator is executed, Liberals win immediately.`,
+    investigate: `总统 ${president.name} 秘密查看一名玩家的阵营，允许隐瞒结果。`,
+    special_election: `总统 ${president.name} 指定下任总统，之后恢复正常轮换。`,
+    peek: `总统 ${president.name} 秘密查看牌堆顶部三张政策牌。`,
+    kill: `总统 ${president.name} 处决一人，若处决独裁者则自由派立即获胜。`,
   };
-  narrate(onEvent, powerDescriptions[power] || `Presidential power: ${power}`);
+  narrate(onEvent, powerDescriptions[power] || `总统权力： ${power}`);
   let eligibleTargets;
 
   if (power === 'kill' || power === 'investigate') {

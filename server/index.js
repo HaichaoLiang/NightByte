@@ -16,7 +16,7 @@ import * as elo from './elo.js';
 import { getTokenStats, getTokenGameTypes } from './token-stats.js';
 
 // Wire DB key lookup into LLM client
-setKeyLookup((providerId) => db.getProviderWithKey(providerId));
+setKeyLookup((providerId) => db.getProviderWithKey(providerId), db.providerForModel);
 
 // Game plugins
 import * as secretDictator from '../games/secret-dictator/index.js';
@@ -170,13 +170,13 @@ api.get('/games', (req, res) => {
 
 api.get('/games/:id', (req, res) => {
   const game = db.getGame(req.params.id);
-  if (!game) return res.status(404).json({ error: 'Game not found' });
+  if (!game) return res.status(404).json({ error: '找不到对局' });
   res.json(game);
 });
 
 api.get('/games/:id/logs', (req, res) => {
   const logs = db.getGameLogs(req.params.id);
-  if (!logs.length) return res.status(404).json({ error: 'Game not found' });
+  if (!logs.length) return res.status(404).json({ error: '找不到对局' });
   res.json(logs);
 });
 
@@ -184,7 +184,7 @@ api.get('/games/:id/logs', (req, res) => {
 api.get('/games/:id/stream', (req, res) => {
   const active = activeGames.get(req.params.id);
   if (!active) {
-    return res.status(404).json({ error: 'No active game with this ID' });
+    return res.status(404).json({ error: '该对局已结束或不存在' });
   }
 
   res.writeHead(200, {
@@ -226,11 +226,25 @@ api.get('/games/:id/stream', (req, res) => {
 });
 
 // Start a new game (returns gameId immediately)
+// Seat order is fixed before any role is drawn. Never send a faction mapping.
+function wolfConfig(body) {
+  if (body.gameType !== 'werewolf') return {}
+  const { playerCount = 7, playerModels, variant, witchSelf, electMayor, intervalMs, names } = body
+  const config = { playerModels, variant, witchSelf, electMayor, intervalMs }
+  werewolf.validateOptions({ ...config, playerCount, names })
+  if (playerModels) {
+    const labels = new Map(db.listEnabledModels().map(m => [m.model_id, m.display_name]))
+    if (playerModels.some(id => !labels.has(id))) throw new Error('座位中存在未启用或未配置的模型，请刷新后重新选择。')
+    config.modelLabels = playerModels.map(id => labels.get(id))
+  }
+  return config
+}
+
 api.post('/games/run', async (req, res) => {
   const {
     gameType = 'secret-dictator',
     playerCount = 7,
-    model = 'claude-sonnet-4-5',
+    model = 'claude-sonnet-4-6',
     modelGood,
     modelEvil,
     names,
@@ -242,19 +256,31 @@ api.post('/games/run', async (req, res) => {
 
   console.log(`[game] New ${gameType}: model=${model}, modelGood=${modelGood}, modelEvil=${modelEvil}, players=${playerCount}`);
 
+  let wolfOptions
+  try {
+    wolfOptions = wolfConfig({ ...req.body, gameType, playerCount })
+  } catch (err) {
+    return res.status(400).json({ error: err.message })
+  }
+
   const plugin = GAME_PLUGINS[gameType];
   if (!plugin) {
-    return res.status(400).json({ error: `Unknown game type: ${gameType}` });
+    return res.status(400).json({ error: `未知游戏类型: ${gameType}` });
+  }
+
+  if (gameType === 'werewolf' && !req.body.playerModels && (modelGood || modelEvil)) {
+    return res.status(400).json({ error: '狼人杀已改为按座号分配模型，请刷新后重新开局。' });
   }
 
   const minPlayers = gameType === 'undercover' ? 4 : 5;
-  if (playerCount < minPlayers || playerCount > 10) {
-    return res.status(400).json({ error: `Player count must be ${minPlayers}-10` });
+  const maxPlayers = gameType === 'werewolf' ? 12 : 10;
+  if (playerCount < minPlayers || playerCount > maxPlayers) {
+    return res.status(400).json({ error: `玩家人数必须为 ${minPlayers}-${maxPlayers}` });
   }
 
   const runningCount = listRunningGames().length;
   if (runningCount >= 20) {
-    return res.status(429).json({ error: 'Too many concurrent games (max 20)' });
+    return res.status(429).json({ error: '同时进行的对局最多为 20 局' });
   }
 
   // Create emitter for this game
@@ -277,7 +303,7 @@ api.post('/games/run', async (req, res) => {
 
   const gamePromise = runGame(plugin, {
     playerCount,
-    model,
+    model: wolfOptions.playerModels?.[0] || model,
     modelGood,
     modelEvil,
     names,
@@ -285,6 +311,7 @@ api.post('/games/run', async (req, res) => {
     enableThoughts,
     winPolicies,
     discussionRounds,
+    ...wolfOptions,
     onEvent: (event) => {
       // Capture gameId from game_start
       if (event.type === 'game_start' && event.gameId) {
@@ -322,7 +349,7 @@ api.post('/games/run', async (req, res) => {
   const gameId = gameRef?.id;
   if (!gameId) {
     // Game failed to start
-    return res.status(500).json({ error: 'Failed to start game' });
+    return res.status(500).json({ error: '启动对局失败' });
   }
 
   // Return gameId immediately (game runs in background)
@@ -380,21 +407,31 @@ api.post('/games/battle', async (req, res) => {
     discussionRounds,
   } = req.body;
 
-  if (!modelA || !modelB) {
-    return res.status(400).json({ error: 'modelA and modelB are required' });
+  if (gameType === 'werewolf' && !req.body.playerModels) {
+    return res.status(400).json({ error: '狼人杀批量对战需要按座号选择模型' });
   }
-  if (count < 2 || count > 50) {
-    return res.status(400).json({ error: 'count must be 2-50' });
+  if (gameType !== 'werewolf' && (!modelA || !modelB)) {
+    return res.status(400).json({ error: '请选择两个模型' });
+  }
+  if (!Number.isInteger(count) || count < 2 || count > 50) {
+    return res.status(400).json({ error: '对局数量应为 2 至 50 局' });
+  }
+
+  let wolfOptions
+  try {
+    wolfOptions = wolfConfig({ ...req.body, gameType, playerCount })
+  } catch (err) {
+    return res.status(400).json({ error: err.message })
   }
 
   const plugin = GAME_PLUGINS[gameType];
   if (!plugin) {
-    return res.status(400).json({ error: `Unknown game type: ${gameType}` });
+    return res.status(400).json({ error: `未知游戏类型: ${gameType}` });
   }
 
   const runningCount = listRunningGames().length;
   if (runningCount + count > 20) {
-    return res.status(429).json({ error: `Too many concurrent games. Max 20, currently ${runningCount} running.` });
+    return res.status(429).json({ error: `最多同时运行 20 局，已有 ${runningCount} 局。` });
   }
 
   console.log(`[battle] ${modelA} vs ${modelB}, ${count} games of ${gameType}`);
@@ -402,9 +439,11 @@ api.post('/games/battle', async (req, res) => {
   const gameIds = [];
 
   for (let i = 0; i < count; i++) {
-    // Alternate roles each game
-    const modelGood = i % 2 === 0 ? modelA : modelB;
-    const modelEvil = i % 2 === 0 ? modelB : modelA;
+    // Other games alternate factions; Werewolf draws a fresh deck each game.
+    const sides = i % 2 === 0 ? [modelA, modelB] : [modelB, modelA];
+    const models = wolfOptions.playerModels
+      ? { model: wolfOptions.playerModels[0] }
+      : { model: sides[0], modelGood: sides[0], modelEvil: sides[1] };
 
     const emitter = new EventEmitter();
     emitter.setMaxListeners(20);
@@ -421,13 +460,12 @@ api.post('/games/battle', async (req, res) => {
 
     const gamePromise = runGame(plugin, {
       playerCount,
-      model: modelGood,
-      modelGood,
-      modelEvil,
+      ...models,
       enableThoughts,
       terms,
       winPolicies,
       discussionRounds,
+      ...wolfOptions,
       onEvent: (event) => {
         if (event.type === 'game_start' && event.gameId) {
           activeGames.set(event.gameId, activeGame);
@@ -508,7 +546,7 @@ api.post('/games/:id/stop', (req, res) => {
 // Bulk save: set saved=1 for all given IDs (must be before :id/save)
 api.put('/games/bulk-save', (req, res) => {
   const { ids } = req.body;
-  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: 'ids required' });
+  if (!Array.isArray(ids) || !ids.length) return res.status(400).json({ error: '请选择对局' });
   const stmt = db.getDb().prepare('UPDATE games SET saved = 1 WHERE id = ? AND status = ?');
   let count = 0;
   for (const id of ids) {
@@ -520,7 +558,7 @@ api.put('/games/bulk-save', (req, res) => {
 
 api.put('/games/:id/save', (req, res) => {
   const result = db.toggleSaved(req.params.id);
-  if (!result) return res.status(404).json({ error: 'Game not found' });
+  if (!result) return res.status(404).json({ error: '找不到对局' });
   res.json({ ok: true, saved: result.saved });
 });
 
@@ -529,22 +567,22 @@ api.delete('/games/:id', (req, res) => {
   // Don't allow deleting running games
   const running = listRunningGames();
   if (running.some(g => g.id === req.params.id)) {
-    return res.status(400).json({ error: 'Cannot delete a running game. Stop it first.' });
+    return res.status(400).json({ error: '请先停止正在运行的对局。' });
   }
   const deleted = db.deleteGame(req.params.id);
-  if (!deleted) return res.status(404).json({ error: 'Game not found' });
+  if (!deleted) return res.status(404).json({ error: '找不到对局' });
   res.json({ ok: true, deleted: 1 });
 });
 
 // Delete all unfinished games
 api.delete('/games', (req, res) => {
   if (req.query.status !== 'unfinished') {
-    return res.status(400).json({ error: 'Use ?status=unfinished to delete unfinished games' });
+    return res.status(400).json({ error: '清理未完成对局需要指定状态' });
   }
   // Don't delete running games
   const running = listRunningGames();
   if (running.length > 0) {
-    return res.status(400).json({ error: `${running.length} game(s) still running. Stop them first.` });
+    return res.status(400).json({ error: `${running.length} 局正在进行，请先停止。` });
   }
   const count = db.deleteUnfinishedGames();
   res.json({ ok: true, deleted: count });
@@ -587,6 +625,19 @@ api.put('/providers/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+api.delete('/models/:id', (req, res) => {
+  const { id } = req.params;
+  const model = db.getDb().prepare('SELECT model_id FROM models WHERE id = ?').get(id);
+  if (!model) return res.status(404).json({ error: '该模型已删除，请刷新列表。' });
+  for (const game of activeGames.values()) {
+    if (!game.finished && game.gameRef?.players.some(p => p.model === model.model_id)) {
+      return res.status(409).json({ error: '该模型正在对局中，请在对局结束后删除。' });
+    }
+  }
+  db.deleteModel(id);
+  res.json({ ok: true });
+});
+
 api.put('/models/:id/toggle', (req, res) => {
   const { enabled } = req.body;
   db.toggleModel(req.params.id, enabled);
@@ -597,24 +648,67 @@ api.get('/models/enabled', (req, res) => {
   res.json(db.listEnabledModels());
 });
 
+api.post('/models', (req, res) => {
+  const { provider, model, label, url } = req.body || {};
+  if (![provider, model, label, url].every(value => typeof value === 'string' && value.length <= 512)
+      || !/^[a-z0-9_-]{1,40}$/.test(provider) || !model.trim() || /\s/.test(model)) {
+    return res.status(400).json({ error: '请检查服务商和模型编号' });
+  }
+  const conn = db.getDb();
+  if (db.providerForModel(model)) return res.status(409).json({ error: '模型编号已存在，请使用不同的编号' });
+  if (!db.getProviderWithKey(provider)) {
+    if (!provider.startsWith('custom-') || !URL.canParse(url) || !/^https?:\/\//.test(url)) {
+      return res.status(400).json({ error: '请填写有效的接口地址' });
+    }
+  }
+  conn.transaction(() => {
+    conn.prepare('INSERT OR IGNORE INTO providers (id, name, base_url) VALUES (?, ?, ?)').run(provider, provider.slice(7), url.replace(/\/+$/, ''));
+    conn.prepare('INSERT INTO models (id, provider_id, model_id, display_name, enabled) VALUES (?, ?, ?, ?, 1)')
+      .run(provider + '/' + model, provider, model, label || model);
+  })();
+  res.status(201).json({ ok: true });
+});
+
 api.post('/models/test', async (req, res) => {
-  const { modelId } = req.body;
-  if (!modelId) return res.status(400).json({ error: 'modelId required' });
+  const { modelId } = req.body || {};
+  if (typeof modelId !== 'string' || !modelId.trim()) return res.status(400).json({ error: '请填写模型编号' });
+  if (!db.providerForModel(modelId)) {
+    return res.status(404).json({ error: '模型已移除，请刷新设置页。' });
+  }
   const { askLLM } = await import('../core/llm-client.js');
-  const question = 'Reply with exactly one word: the color of the sky.';
+  const question = '晴天的天空是什么颜色？请只回答颜色。';
   try {
     const answer = await askLLM({
       gameId: '_test_',
       model: modelId,
-      systemPrompt: 'You are a test. Reply briefly.',
+      systemPrompt: '这是连接测试，请简短回答。',
       userPrompt: question,
       playerName: 'Test',
       maxTokens: 1024,
       retries: 0,
     });
+    if (!answer?.trim()) {
+      return res.json({ ok: false, question, error: '模型未返回有效文本，请检查模型是否支持对话。' });
+    }
     res.json({ ok: true, question, answer });
   } catch (err) {
-    res.json({ ok: false, question, error: err.message?.slice(0, 300) });
+    const message = String(err.message || '连接失败');
+    let error = message.slice(0, 300);
+    if (message.startsWith('moonshot API error (401)')) {
+      error = 'Kimi 认证失败（401），请确认密钥与所选接口地区一致，并重新保存对应平台的 API Key。';
+    } else if (message.startsWith('moonshot API error (403)')) {
+      error = 'Kimi 拒绝访问（403），请核对密钥的模型访问策略、IP 白名单和账号状态。';
+    } else if (message.startsWith('ark API error (404)')) {
+      error = '当前账号尚未开通该模型服务，请前往火山方舟控制台的「开通管理」开通后重试。' + message;
+    } else if (message.startsWith('ark API error (404)')) {
+      const hint = message.includes('InvalidEndpointOrModel')
+        ? '请在方舟控制台核对当前项目可调用的模型或推理接入点 ID。'
+        : '请核对方舟接口地址和模型 ID。'
+      error = hint + ' ' + message
+    } else if (/429|RESOURCE_EXHAUSTED/.test(message)) error = '请求过于频繁或额度不足，请检查配额后重试。';
+    else if (/401|403|API key|密钥/i.test(message)) error = '请检查服务商密钥和模型访问权限。';
+    else if (/404|model_not_found/.test(message)) error = '找不到模型，请核对模型 ID 和接口地址。';
+    res.json({ ok: false, question, error });
   }
 });
 

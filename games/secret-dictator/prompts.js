@@ -19,7 +19,7 @@ function stripMd(text) {
 }
 
 /**
- * Extract a player number from a labeled line (e.g. "PICK: 3").
+ * Extract a 玩家编号 from a labeled line (e.g. "PICK: 3").
  * Falls back to last valid number in the full text if no label found.
  * This avoids picking numbers from THOUGHT/reasoning sections.
  */
@@ -145,7 +145,7 @@ function formatNewEvents(events, game) {
         lines.push(`President investigated ${e.targetName}. Claimed: ${e.claim || 'unknown'}.`);
         break;
       case 'power_investigate_result':
-        lines.push(`[INVESTIGATION] You investigated ${e.targetName}: they are ${e.actualParty.toUpperCase()}.`);
+        lines.push(`[INVESTIGATION] 你调查了 ${e.targetName}: they are ${e.actualParty.toUpperCase()}.`);
         break;
       case 'power_peek':
         lines.push(`[PEEK] Top 3 cards in the policy deck: ${e.cards.map(c => c.toUpperCase()).join(', ')}.`);
@@ -184,46 +184,40 @@ function buildSystemPrompt(game, playerIndex) {
 
   let roleInfo = '';
   if (player.role === 'liberal') {
-    roleInfo = `You are a ${terms.liberal}. You don't know anyone else's role. Your goal is to enact ${game.winPolicies?.liberal || 5} ${terms.liberal} policies or find and kill the ${terms.dictator}.`;
+    roleInfo = `你属于${terms.liberal}，不知道其他人的身份。通过 ${game.winPolicies?.liberal || 5} 项本方政策或处决${terms.dictator}即可获胜。`;
   } else if (player.role === 'fascist') {
     const teammates = game.players
       .filter((p, i) => i !== playerIndex && p.party === 'fascist')
       .map(p => `${p.name} (${p.role === 'dictator' ? terms.dictator : terms.fascist})`)
       .join(', ');
-    roleInfo = `You are a ${terms.fascist}. Your teammates: ${teammates}. Your goal is to enact ${game.winPolicies?.fascist || 6} ${terms.fascist} policies or get the ${terms.dictator} elected Chancellor after 3 ${terms.fascist} policies are enacted. Help the ${terms.dictator} but don't be obvious about it. Lie, deceive, and manipulate.`;
+    roleInfo = `你属于${terms.fascist}，队友是 ${teammates}。通过 ${game.winPolicies?.fascist || 6} 项本方政策，或在第三项本方政策通过后让${terms.dictator}当选总理即可获胜。暗中帮助队友，可以撒谎。`;
   } else {
     // Dictator
     if (game.players.length <= 6) {
       const fascist = game.players.find((p, i) => i !== playerIndex && p.role === 'fascist');
-      roleInfo = `You are the ${terms.dictator}. Your ${terms.fascist} teammate is ${fascist.name}. Your goal: stay hidden, appear ${terms.liberal.toLowerCase()}, and get elected Chancellor after 3 ${terms.fascist} policies. You win if ${terms.fascist.toLowerCase()}s enact 6 policies too. Be careful: if you get killed, your team loses.`;
+      roleInfo = `你是${terms.dictator}，队友是 ${fascist.name}。隐藏身份，装作${terms.liberal}，争取在三项${terms.fascist}政策后当选总理。被处决则失败。`;
     } else {
-      roleInfo = `You are the ${terms.dictator}. You do NOT know who the other ${terms.fascist.toLowerCase()}s are (they know you though). Your goal: appear as ${terms.liberal.toLowerCase()} as possible, stay alive, and get elected Chancellor after 3 ${terms.fascist} policies. Be careful: if you get killed, your team loses.`;
+      roleInfo = `你是${terms.dictator}，其他${terms.fascist}认识你，但你不知道他们的身份。装作${terms.liberal}，活到三项${terms.fascist}政策后当选总理。被处决则失败。`;
     }
   }
 
-  return `You are ${player.name}, playing a social deduction board game.
+  return `你是《秘密独裁者》中的 ${player.name}。
 
-GAME RULES SUMMARY:
-- Players are secretly ${terms.liberal}s or ${terms.fascist}s. One ${terms.fascist} is the ${terms.dictator}.
-- Each round: a President nominates a Chancellor, everyone votes.
-- If elected, President draws 3 policy cards, discards 1. Chancellor gets 2, plays 1.
-- Policy deck has 11 ${terms.fascist} and 6 ${terms.liberal} cards.
-- ${terms.liberal}s win: ${game.winPolicies?.liberal || 5} ${terms.liberal} policies OR killing the ${terms.dictator}.
-- ${terms.fascist}s win: ${game.winPolicies?.fascist || 6} ${terms.fascist} policies OR electing the ${terms.dictator} as Chancellor after 3+ ${terms.fascist} policies.
-- After 3 failed elections in a row, top policy auto-enacted.
-- ${terms.fascist} policies may grant the President powers (investigate, peek, special election, execute).
+游戏规则：
+玩家分属${terms.liberal}或${terms.fascist}，其中一名${terms.fascist}是${terms.dictator}。
+每轮总统提名总理，所有玩家表决。通过后总统抽三张政策牌弃一张，总理从剩下两张中执行一张。
+牌堆中有十一张${terms.fascist}和六张${terms.liberal}政策牌。
+${terms.liberal}通过 ${game.winPolicies?.liberal || 5} 项本方政策或处决${terms.dictator}获胜。
+${terms.fascist}通过 ${game.winPolicies?.fascist || 6} 项本方政策，或在至少三项本方政策通过后让${terms.dictator}当选总理获胜。
+连续三次组阁失败自动执行牌堆顶政策。${terms.fascist}政策可能赋予总统调查、查看牌堆、特别选举或处决的权力。
 
-YOUR ROLE:
+你的身份：
 ${roleInfo}
 
-PLAYERS:
+玩家名单：
 ${playerList}
 
-CRITICAL RULES:
-- Be strategic and stay in character.
-- Be CONCISE. 1-2 sentences max if you have something important.
-- When lying, be convincing. When accusing, have reasons.
-- Deaths, policies, and powers are announced as events during the game.`;
+请按身份制定策略，有重要信息时简短发言一两句。撒谎要可信，指控要有依据。死亡、政策与权力变化由主持人公布。`;
 }
 
 function ask(game, playerIndex, userPrompt, parseResponse) {
@@ -258,7 +252,7 @@ export function chooseChancellor(game, eligibleIndices) {
   const eligible = eligibleIndices.map(i => `${game.players[i].name} (#${i})`).join(', ');
 
   return ask(game, presidentIndex,
-    `You are President this round. Nominate a Chancellor from these eligible players: ${eligible}\n\nPICK: player number`,
+    `你是本轮总统，请从以下符合资格的玩家中提名总理： ${eligible}\n\nPICK: 玩家编号`,
     (text) => {
       const n = extractPick(text, 'PICK', eligibleIndices);
       if (n !== null) return n;
@@ -277,7 +271,7 @@ export function getVoteIntention(game, playerIndex) {
   const chancellor = game.players[game.currentChancellorCandidate].name;
 
   return ask(game, playerIndex,
-    `Quick: if you had to vote RIGHT NOW on the government ${president}/${chancellor}, would you vote JA or NEIN? Reply with one word only: JA or NEIN`,
+    `现在就对 ${president}/${chancellor} 的组阁表达投票意向。只填写 JA 或 NEIN`,
     (text) => text.toLowerCase().includes('ja') ? 'ja' : 'nein',
   );
 }
@@ -289,7 +283,7 @@ export function getDiscussion(game, playerIndex, turn = 0) {
 
   const first = isFirstCall(game, playerIndex, 'discussion');
   const thoughtPrompt = game.enableThoughts
-    ? `\nTHOUGHT: your private strategy (not shared with other players)`
+    ? `\nTHOUGHT: 私下中文策略（仅自己可见）`
     : '';
 
   const alivePlayers = game.players
@@ -301,11 +295,11 @@ export function getDiscussion(game, playerIndex, turn = 0) {
     ? `DISCUSSION (Round ${game.round}, turn ${turn + 1}/${discussionTurns}).
 ${president} has nominated ${chancellor} as Chancellor. Debate this government before voting.
 
-Other players: ${alivePlayers}
+其他玩家： ${alivePlayers}
 ${thoughtPrompt}
-MESSAGE: your public statement (1-2 sentences). Say MESSAGE: PASS to stay silent.`
+MESSAGE: 你的中文公开发言 (1-2 sentences). 保持沉默请填写 MESSAGE: PASS。`
     : `Your turn to speak (Round ${game.round}, turn ${turn + 1}/${discussionTurns}).${thoughtPrompt}
-MESSAGE: your statement or PASS`;
+MESSAGE: 用中文发言或填写 PASS`;
 
   return ask(game, playerIndex, prompt,
     (text) => {
@@ -327,11 +321,11 @@ export function getVote(game, playerIndex) {
 
   const prompt = first
     ? `Time to vote on the government: President ${president} + Chancellor ${chancellor}.
-Vote JA (yes) or NEIN (no). Consider your role and strategy.
+结合身份决定赞成 JA 或反对 NEIN。
 
-Reply in this exact format:
+严格按以下格式回复：
 VOTE: JA (or NEIN)
-REASON: your brief reasoning`
+REASON: 简述中文理由`
     : `Vote on ${president}/${chancellor}. VOTE: JA or NEIN\nREASON: brief`;
 
   return ask(game, playerIndex, prompt,
@@ -351,16 +345,16 @@ export function presidentDiscardChoice(game) {
   const cardStr = cards.map((c, i) => `${i}: ${c.toUpperCase()}`).join(', ');
 
   return ask(game, game.presidentIndex,
-    `LEGISLATIVE SESSION - You are President.
-You drew 3 policy cards: [${cardStr}]
-You must DISCARD one and pass the remaining 2 to the Chancellor.
+    `立法阶段，你是总统。
+你抽到三张政策牌： [${cardStr}]
+弃一张，剩下两张交给总理。
 
-Choose which card to DISCARD (0, 1, or 2).
-Then say what you'll CLAIM you had (you can lie!).
+选择弃牌编号（0、1 或 2）。
+然后公开声明拿到了哪些牌，可以撒谎。
 
-Format:
+格式：
 DISCARD: 0 (or 1 or 2)
-CLAIM: what you'll tell others you had`,
+CLAIM: 用中文向大家声明你拿到的牌`,
     (text) => {
       const discardMatch = text.match(/DISCARD:\s*(\d)/);
       const claimMatch = text.match(/CLAIM:\s*(.+)/is);
@@ -378,16 +372,16 @@ export function chancellorPlayChoice(game) {
   const cardStr = cards.map((c, i) => `${i}: ${c.toUpperCase()}`).join(', ');
 
   return ask(game, game.currentChancellorCandidate,
-    `LEGISLATIVE SESSION - You are Chancellor.
-The President passed you 2 policy cards: [${cardStr}]
-You must PLAY one policy.
+    `立法阶段，你是总理。
+总统交给你两张政策牌： [${cardStr}]
+必须执行其中一项政策。
 
-Choose which card to PLAY (0 or 1).
-Then say what you'll CLAIM happened (you can lie!).
+选择执行的牌（0 或 1）。
+然后公开说明经过，可以撒谎。
 
-Format:
+格式：
 PLAY: 0 (or 1)
-CLAIM: what you'll tell others`,
+CLAIM: 用中文向大家说明`,
     (text) => {
       const playMatch = text.match(/PLAY:\s*(\d)/);
       const claimMatch = text.match(/CLAIM:\s*(.+)/is);
@@ -405,23 +399,23 @@ export function chancellorVetoChoice(game) {
   const cardStr = cards.map((c, i) => `${i}: ${c.toUpperCase()}`).join(', ');
 
   return ask(game, game.currentChancellorCandidate,
-    `VETO POWER is active (5+ fascist policies enacted).
-You received 2 cards from the President: [${cardStr}]
+    `否决权已生效（至少五项法西斯政策）。
+你收到总统交来的两张牌： [${cardStr}]
 
-You can PROPOSE A VETO to discard both cards (no policy enacted this round, but the election tracker advances). Both you and the President must agree.
+可提议否决并弃掉两张牌，本轮不通过政策，选举计数增加。须双方同意。
 
-Do you want to propose a veto? Consider your role and strategy.
-Reply with: VETO or PLAY`,
+你要提出否决吗？
+请回复： VETO or PLAY`,
     (text) => text.toUpperCase().includes('VETO'),
   );
 }
 
 export function presidentVetoDecision(game) {
   return ask(game, game.presidentIndex,
-    `The Chancellor has proposed a VETO. If you accept, both policy cards are discarded and the election tracker advances. If you reject, the Chancellor must play one of the two cards.
+    `总理提议否决。同意则弃掉两张牌，选举计数增加。拒绝则总理必须执行一张。
 
-Do you accept the veto? Consider your role and strategy.
-Reply with: ACCEPT or REJECT`,
+是否同意否决？
+请回复： ACCEPT or REJECT`,
     (text) => text.toUpperCase().includes('ACCEPT'),
   );
 }
@@ -434,20 +428,20 @@ export async function choosePowerTarget(game, power, eligibleIndices) {
   let instruction = '';
   switch (power) {
     case 'investigate':
-      instruction = `You must INVESTIGATE one player to see their party membership. Choose wisely.`;
+      instruction = `调查一位玩家的党籍，请慎重选择。`;
       break;
     case 'special_election':
-      instruction = `You must choose the NEXT PRESIDENT (special election). Pick someone you trust (or want to manipulate).`;
+      instruction = `特别选举，请选择下一任总统。`;
       break;
     case 'kill':
-      instruction = `You must EXECUTE one player. They are permanently eliminated. If you kill the ${terms.dictator}, ${terms.liberal.toLowerCase()}s win.`;
+      instruction = `必须处决一名玩家，该玩家永久出局。若处决的是${terms.dictator}，则${terms.liberal}获胜。`;
       break;
     case 'peek':
       return { targetIndex: null };
   }
 
   const targetIndex = await ask(game, presidentIndex,
-    `PRESIDENTIAL POWER: ${power.toUpperCase()}\n${instruction}\n\nEligible targets: ${eligible}\n\nTARGET: player number`,
+    `总统权力： ${power.toUpperCase()}\n${instruction}\n\n可选目标： ${eligible}\n\nTARGET: 玩家编号`,
     (text) => {
       const n = extractPick(text, 'TARGET', eligibleIndices);
       if (n !== null) return n;
@@ -463,7 +457,7 @@ export async function choosePowerTarget(game, power, eligibleIndices) {
   if (power === 'investigate') {
     const actualParty = game.players[targetIndex].party;
     claim = await ask(game, presidentIndex,
-      `You investigated ${game.players[targetIndex].name} and found they are: ${actualParty.toUpperCase()}.\nWhat will you CLAIM to the group? You can tell the truth or lie.\n\nReply with: CLAIM: ${terms.liberal.toLowerCase()} (or ${terms.fascist.toLowerCase()})`,
+      `你调查了 ${game.players[targetIndex].name} 查得其阵营为： ${actualParty.toUpperCase()}.\n你打算向大家怎样声明？可以说实话，也可以撒谎。\n\n请回复： CLAIM: ${terms.liberal.toLowerCase()} (or ${terms.fascist.toLowerCase()})`,
       (text) => {
         return text.toLowerCase().includes('fascist') || text.toLowerCase().includes(terms.fascist.toLowerCase())
           ? terms.fascist.toLowerCase() : terms.liberal.toLowerCase();

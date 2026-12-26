@@ -9,13 +9,14 @@
   >
     <span class="icon" :class="iconClass" />
     {{ player.name }}
-    <template v-if="showRole"> ({{ player.role }})</template>
+    <template v-if="showRole"> ({{ zh(player.role) }})</template>
     <small v-if="showModel && player.model" class="chip-model">{{ shortModel(player.model) }}</small>
-    <span v-if="!player.alive" class="badge-dead">dead</span>
+    <span v-if="!player.alive" class="badge-dead">已出局</span>
   </span>
 </template>
 
 <script setup>
+import { zh } from '../utils/zh'
 import { computed } from 'vue'
 import { shortModel } from '../utils/format'
 

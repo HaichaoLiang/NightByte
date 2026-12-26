@@ -9,7 +9,7 @@
  * 2. Session-level: session_stats JSON (per-player breakdown)
  */
 
-import { getDb } from './db.js';
+import { getDb, filterModels } from './db.js';
 
 // Pricing per 1M tokens (USD)
 const PRICING = {
@@ -51,8 +51,8 @@ function estimateCost(model, input, output, cacheRead = 0, cacheWrite = 0) {
 }
 
 function getSide(player) {
-  if (player.party === 'liberal' || player.party === 'villager' || player.team === 'blue') return 'good';
-  if (player.party === 'fascist' || player.party === 'werewolf' || player.team === 'red') return 'evil';
+  if (player.party === 'liberal' || player.party === 'villager' || player.party === 'civilian' || player.team === 'blue') return 'good';
+  if (player.party === 'fascist' || player.party === 'werewolf' || player.party === 'undercover' || player.team === 'red') return 'evil';
   return 'neutral';
 }
 
@@ -66,12 +66,9 @@ export function getTokenStats(gameTypeFilter, { savedOnly = false, excludeModels
   const conditions = ["status = 'finished'"];
   if (gameTypeFilter) conditions.push('game_type = ?');
   if (savedOnly) conditions.push('saved = 1');
-  for (const m of excludeModels) {
-    conditions.push(`model_good != '${m.replace(/'/g, "''")}'`);
-    conditions.push(`model_evil != '${m.replace(/'/g, "''")}'`);
-  }
-  const where = 'WHERE ' + conditions.join(' AND ');
   const params = gameTypeFilter ? [gameTypeFilter] : [];
+  filterModels(conditions, params, excludeModels);
+  const where = 'WHERE ' + conditions.join(' AND ');
 
   const games = db.prepare(`
     SELECT id, game_type, players, session_stats,
@@ -230,10 +227,8 @@ export function getTokenGameTypes({ savedOnly = false, excludeModels = [] } = {}
   const db = getDb();
   const conditions = ["status = 'finished'"];
   if (savedOnly) conditions.push('saved = 1');
-  for (const m of excludeModels) {
-    conditions.push(`model_good != '${m.replace(/'/g, "''")}'`);
-    conditions.push(`model_evil != '${m.replace(/'/g, "''")}'`);
-  }
+  const params = [];
+  filterModels(conditions, params, excludeModels);
   return db.prepare(`SELECT DISTINCT game_type FROM games WHERE ${conditions.join(' AND ')}`)
-    .all().map(r => r.game_type);
+    .all(...params).map(r => r.game_type);
 }

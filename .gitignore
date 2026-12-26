@@ -5,3 +5,14 @@ public/
 .env
 *.log
 .DS_Store
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.pem
+*.key
+*.log.*
+NightByte-source.zip

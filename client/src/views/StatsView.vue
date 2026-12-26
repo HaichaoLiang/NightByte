@@ -1,13 +1,13 @@
 <template>
   <div class="stats-view">
     <div class="stats-header">
-      <h1>Stats</h1>
+      <h1>统计</h1>
       <div class="header-filters">
         <div class="game-filter" v-if="allGameTypes.length > 0">
           <button
             class="filter-pill" :class="{ active: gameTypeFilter === 'all' }"
             @click="gameTypeFilter = 'all'"
-          >All</button>
+          >全部</button>
           <button
             v-for="gt in allGameTypes" :key="gt"
             class="filter-pill" :class="{ active: gameTypeFilter === gt }"
@@ -16,7 +16,7 @@
         </div>
         <div class="model-filter-wrap" @click.stop>
           <button class="filter-pill model-filter-btn" :class="{ active: activeExcludedCount > 0 }" @click="modelFilterOpen = !modelFilterOpen">
-            Models{{ activeExcludedCount > 0 ? ` (${allModels.length - activeExcludedCount}/${allModels.length})` : '' }}
+            模型{{ activeExcludedCount > 0 ? ` (${allModels.length - activeExcludedCount}/${allModels.length})` : '' }}
           </button>
           <div v-if="modelFilterOpen" class="model-filter-popover">
             <label v-for="m in allModels" :key="m" class="model-filter-item" @click.prevent="toggleModel(m)">
@@ -33,46 +33,50 @@
       <button
         v-for="s in sections" :key="s.id"
         class="section-tab" :class="{ active: activeSection === s.id }"
-        @click="switchSection(s.id)"
+        :aria-pressed="activeSection === s.id" @click="switchSection(s.id)"
       >{{ s.label }}</button>
     </div>
 
     <!-- ═══════ STATISTICS ═══════ -->
     <template v-if="activeSection === 'statistics'">
-      <div v-if="statsLoading" class="loading">Loading stats...</div>
+      <div v-if="statsLoading" class="loading">正在加载统计…</div>
       <div v-else-if="!stats?.totals?.total" class="empty-state">
-        <p>No finished games yet. Start playing!</p>
+        <p>暂无已完成的对局。</p>
       </div>
       <div v-else class="stats-grid">
         <div class="stat-card">
-          <h3>Total Games</h3>
+          <h3>总局数</h3>
           <div class="big-number">{{ stats.totals.total }}</div>
         </div>
 
         <div class="stat-card">
-          <h3>Win Rate</h3>
-          <div class="win-rate-row">
-            <span class="good">{{ statsLabels.good }} {{ goodPct }}%</span>
-            <span class="evil">{{ statsLabels.evil }} {{ evilPct }}%</span>
-          </div>
-          <div class="win-bar">
-            <div class="good-fill" :style="{ width: goodPct + '%' }" />
-          </div>
-          <div class="win-counts">
-            {{ stats.totals.good_wins }} {{ statsLabels.good.toLowerCase() }} / {{ stats.totals.evil_wins }} {{ statsLabels.evil.toLowerCase() }}
-          </div>
+          <h3>胜率</h3>
+          <template v-if="decided">
+            <div class="win-rate-row">
+              <span class="good">{{ statsLabels.good }} {{ goodPct }}%</span>
+              <span class="evil">{{ statsLabels.evil }} {{ evilPct }}%</span>
+            </div>
+            <div class="win-bar">
+              <div class="good-fill" :style="{ width: goodPct + '%' }" />
+            </div>
+            <div class="win-counts">
+              {{ statsLabels.good }} {{ stats.totals.good_wins }} 胜 / {{ statsLabels.evil }} {{ stats.totals.evil_wins }} 胜
+              <span v-if="stats.totals.total > decided">（另有 {{ stats.totals.total - decided }} 局未分胜负）</span>
+            </div>
+          </template>
+          <p v-else class="win-counts">暂无分出胜负的对局</p>
         </div>
 
         <div class="stat-card">
-          <h3>Averages</h3>
+          <h3>平均值</h3>
           <div class="stat-row">
-            <span>Rounds per game</span>
+            <span>场均轮数</span>
             <span>{{ (stats.totals.avg_rounds || 0).toFixed(1) }}</span>
           </div>
         </div>
 
         <div v-if="stats.byReason?.length" class="stat-card">
-          <h3>Win Reasons</h3>
+          <h3>获胜原因</h3>
           <div v-for="r in stats.byReason" :key="r.win_reason" class="stat-row">
             <span>{{ winReasonLabel(r.win_reason) }}</span>
             <span>{{ r.count }}</span>
@@ -80,7 +84,13 @@
         </div>
 
         <div v-if="h2hModels.length >= 2" class="stat-card wide-card">
-          <h3>Head to Head</h3>
+          <h3>阵营交手记录</h3>
+          <p class="h2h-note">
+            按行看胜负。每局只统计分属对立阵营的模型，同队不计。横线表示暂无交手记录。
+            <template v-if="h2hMode === 'role'">
+              绿色为{{ statsLabels.good }}战绩，红色为{{ statsLabels.evil }}战绩。
+            </template>
+          </p>
           <div class="h2h-filters">
             <button
               v-for="f in h2hDisplayModes" :key="f.id"
@@ -92,7 +102,7 @@
           <table class="h2h-table">
             <thead>
               <tr>
-                <th class="h2h-corner"><span class="h2h-corner-row">Row</span><span class="h2h-corner-sep">\</span><span class="h2h-corner-col">Col</span></th>
+                <th class="h2h-corner"><span class="h2h-corner-row">行</span><span class="h2h-corner-sep">\</span><span class="h2h-corner-col">列</span></th>
                 <th v-for="m in h2hModels" :key="m" class="h2h-col-header">{{ shortModel(m) }}</th>
               </tr>
             </thead>
@@ -118,7 +128,7 @@
                           <span class="h2h-evil">{{ getH2HDetail(row, col).asEvilWins }}-{{ getH2HDetail(row, col).asEvilGames - getH2HDetail(row, col).asEvilWins }}</span>
                         </span>
                       </template>
-                      <template v-else-if="h2hMode === 'games'">
+                      <template v-else-if="h2hMode === '局'">
                         <span class="h2h-main h2h-neutral">{{ getH2HDetail(row, col).total }}</span>
                       </template>
                     </div>
@@ -134,20 +144,20 @@
         </div>
 
         <div v-if="filteredByModel.length" class="stat-card wide-card">
-          <h3>By Model</h3>
+          <h3>按模型</h3>
           <div class="table-scroll">
           <table class="model-table">
             <thead>
               <tr>
-                <th>Model</th>
-                <th>Played</th>
-                <th>Won</th>
-                <th>Lost</th>
-                <th>Win %</th>
-                <th>As {{ statsLabels.good }}</th>
-                <th>{{ statsLabels.good }} Wins</th>
-                <th>As {{ statsLabels.evil }}</th>
-                <th>{{ statsLabels.evil }} Wins</th>
+                <th>模型</th>
+                <th>场次</th>
+                <th>胜</th>
+                <th>负</th>
+                <th>胜率</th>
+                <th>担任 {{ statsLabels.good }}</th>
+                <th>{{ statsLabels.good }} 胜场</th>
+                <th>担任 {{ statsLabels.evil }}</th>
+                <th>{{ statsLabels.evil }} 胜场</th>
               </tr>
             </thead>
             <tbody>
@@ -178,22 +188,23 @@
 
     <!-- ═══════ ELO ═══════ -->
     <template v-if="activeSection === 'elo'">
-      <div v-if="eloLoading" class="loading">Loading ELO data...</div>
+      <p class="rating-help">Elo 是衡量模型相对实力的等级分。每个模型从 1500 分起步，击败强队加分更多，输给弱队扣分更多。分数随已完成的对局更新。</p>
+      <div v-if="eloLoading" class="loading">正在加载排名…</div>
       <div v-else-if="!eloCurrentData?.overall?.length" class="empty-state">
-        <p>No ELO data yet. Play some games!</p>
+        <p>暂无排名，完成对局后即可查看。</p>
       </div>
       <template v-else>
         <div class="stats-grid">
           <div class="stat-card wide-card">
-            <h3>Overall</h3>
+            <h3>综合</h3>
             <EloTable :rows="eloCurrentData.overall" />
           </div>
           <div v-if="eloCurrentData.good?.length" class="stat-card">
-            <h3>Good Side</h3>
+            <h3>正方阵营</h3>
             <EloTable :rows="eloCurrentData.good" />
           </div>
           <div v-if="eloCurrentData.evil?.length" class="stat-card">
-            <h3>Evil Side</h3>
+            <h3>反方阵营</h3>
             <EloTable :rows="eloCurrentData.evil" />
           </div>
         </div>
@@ -202,48 +213,48 @@
 
     <!-- ═══════ TOKENS ═══════ -->
     <template v-if="activeSection === 'tokens'">
-      <div v-if="tokensLoading" class="loading">Loading token data...</div>
+      <div v-if="tokensLoading" class="loading">正在加载 Token 用量…</div>
       <div v-else-if="!tokensCurrentData?.models?.length" class="empty-state">
-        <p>No token data yet. Play some games!</p>
+        <p>暂无 Token 用量记录。</p>
       </div>
       <template v-else>
         <div class="totals-bar">
           <div class="total-item total-cost">
-            <span class="total-label">Est. cost</span>
+            <span class="total-label">预计费用</span>
             <span class="total-value">${{ fmtCost(tokensCurrentData.totals.cost) }}</span>
           </div>
           <div class="total-item">
-            <span class="total-label">Total tokens</span>
+            <span class="total-label">Token 总量</span>
             <span class="total-value">{{ fmt(tokensCurrentData.totals.total) }}</span>
           </div>
           <div class="total-item">
-            <span class="total-label">Input</span>
+            <span class="total-label">输入</span>
             <span class="total-value">{{ fmt(tokensCurrentData.totals.input) }}</span>
           </div>
           <div class="total-item">
-            <span class="total-label">Output</span>
+            <span class="total-label">输出</span>
             <span class="total-value">{{ fmt(tokensCurrentData.totals.output) }}</span>
           </div>
           <div class="total-item">
-            <span class="total-label">Cache read</span>
+            <span class="total-label">缓存读取</span>
             <span class="total-value">{{ fmt(tokensCurrentData.totals.cacheRead) }}</span>
           </div>
         </div>
 
         <div class="stat-card wide-card">
-          <h3>By Model</h3>
+          <h3>按模型</h3>
           <div class="table-scroll">
           <table class="token-table">
             <thead>
               <tr>
-                <th>Model</th>
-                <th class="right">Games</th>
-                <th class="right">Input</th>
-                <th class="right">Output</th>
-                <th class="right">Cache</th>
-                <th class="right">Total</th>
-                <th class="right">Cost</th>
-                <th class="right">Avg/game</th>
+                <th>模型</th>
+                <th class="right">对局</th>
+                <th class="right">输入</th>
+                <th class="right">输出</th>
+                <th class="right">缓存</th>
+                <th class="right">合计</th>
+                <th class="right">费用</th>
+                <th class="right">场均</th>
               </tr>
             </thead>
             <tbody>
@@ -263,17 +274,17 @@
         </div>
 
         <div class="stat-card wide-card">
-          <h3>Per Game</h3>
+          <h3>每局</h3>
           <div class="table-scroll">
           <table class="token-table game-table">
             <thead>
               <tr>
-                <th>Game</th>
-                <th>Type</th>
-                <th class="right">Input</th>
-                <th class="right">Output</th>
-                <th class="right">Total</th>
-                <th class="right">Cost</th>
+                <th>游戏</th>
+                <th>类型</th>
+                <th class="right">输入</th>
+                <th class="right">输出</th>
+                <th class="right">合计</th>
+                <th class="right">费用</th>
               </tr>
             </thead>
             <tbody>
@@ -314,9 +325,9 @@ const props = defineProps({
 })
 
 const sections = [
-  { id: 'statistics', label: 'Statistics' },
-  { id: 'elo', label: 'ELO' },
-  { id: 'tokens', label: 'Tokens' },
+  { id: 'statistics', label: '对战概览' },
+  { id: 'elo', label: 'Elo 等级分' },
+  { id: 'tokens', label: 'Token' },
 ]
 
 // ═══════ PERSISTENT FILTERS (localStorage) ═══════
@@ -343,10 +354,10 @@ const allGameTypes = ref([])
 // H2H display mode
 const h2hMode = ref(saved.h2hMode || 'wl')
 const h2hDisplayModes = [
-  { id: 'wl', label: 'W-L' },
-  { id: 'pct', label: 'Win %' },
-  { id: 'role', label: 'By Role' },
-  { id: 'games', label: 'Games' },
+  { id: 'wl', label: '胜负' },
+  { id: 'pct', label: '胜率' },
+  { id: 'role', label: '按阵营' },
+  { id: '局', label: '对局' },
 ]
 
 // Model filter
@@ -379,20 +390,20 @@ function switchSection(id) {
 }
 
 const GAME_TYPE_LABELS = {
-  'secret-dictator': 'Secret Dictator',
-  'werewolf': 'Werewolf',
-  'two-rooms': 'Two Rooms',
-  'undercover': 'Undercover',
+  'secret-dictator': '秘密独裁者',
+  'werewolf': '狼人杀',
+  'two-rooms': '两室一弹',
+  'undercover': '谁是卧底',
 }
 function gameTypeLabel(type) {
   return GAME_TYPE_LABELS[type] || type
 }
 
 const GAME_LABELS = {
-  'secret-dictator': { good: 'Liberal', evil: 'Fascist' },
-  'werewolf': { good: 'Villager', evil: 'Werewolf' },
-  'two-rooms': { good: 'Blue', evil: 'Red' },
-  'undercover': { good: 'Civilian', evil: 'Undercover' },
+  'secret-dictator': { good: '自由派', evil: '法西斯' },
+  'werewolf': { good: '村民', evil: '狼人' },
+  'two-rooms': { good: '蓝方', evil: '红方' },
+  'undercover': { good: '平民', evil: '卧底' },
 }
 
 // ═══════ STATISTICS ═══════
@@ -400,16 +411,16 @@ const stats = ref(null)
 const statsLoading = ref(true)
 
 const statsLabels = computed(() => {
-  if (gameTypeFilter.value === 'all') return { good: 'Good', evil: 'Evil' }
-  return GAME_LABELS[gameTypeFilter.value] || { good: 'Good', evil: 'Evil' }
+  if (gameTypeFilter.value === 'all') return { good: '正方', evil: '反方' }
+  return GAME_LABELS[gameTypeFilter.value] || { good: '正方', evil: '反方' }
 })
 
-const goodPct = computed(() => {
-  const t = stats.value?.totals
-  const decided = (t?.good_wins || 0) + (t?.evil_wins || 0)
-  return decided > 0 ? Math.round((t.good_wins / decided) * 100) : 0
+const decided = computed(() => {
+  const totals = stats.value?.totals
+  return (totals?.good_wins || 0) + (totals?.evil_wins || 0)
 })
-const evilPct = computed(() => 100 - goodPct.value)
+const goodPct = computed(() => decided.value ? Math.round(stats.value.totals.good_wins * 100 / decided.value) : 0)
+const evilPct = computed(() => decided.value ? 100 - goodPct.value : 0)
 
 function winPct(m) {
   return m.played > 0 ? Math.round((m.wins / m.played) * 100) : 0
@@ -448,7 +459,13 @@ const activeExcludedCount = computed(() => {
 
 // Head-to-head matrix (filtered)
 const h2hModels = computed(() => {
-  return allModels.value.filter(m => !excludedModels.value.has(m))
+  const played = new Set()
+  for (const { modelA, modelB } of stats.value?.headToHead || []) {
+    if (excludedModels.value.has(modelA) || excludedModels.value.has(modelB)) continue
+    played.add(modelA)
+    played.add(modelB)
+  }
+  return allModels.value.filter(m => played.has(m))
 })
 
 // Filtered byModel rows
@@ -457,26 +474,6 @@ const filteredByModel = computed(() => {
   return stats.value.byModel.filter(m => !excludedModels.value.has(m.model))
 })
 
-function getH2H(rowModel, colModel) {
-  if (!stats.value?.headToHead) return null
-  const [a, b] = [rowModel, colModel].sort()
-  const match = stats.value.headToHead.find(h => h.modelA === a && h.modelB === b)
-  if (!match) return null
-  // From row model's perspective
-  const isA = rowModel === a
-  return {
-    // Row model as good side vs col model as evil
-    asGoodWins: isA ? match.aGoodWins : match.aEvilLosses ? 0 : match.aEvilLosses, // need to flip
-    asGoodTotal: isA ? (match.aGoodWins + match.aGoodLosses) : (match.aEvilWins + match.aEvilLosses),
-    // Row model as evil side vs col model as good
-    asEvilWins: isA ? match.aEvilWins : match.aGoodLosses ? 0 : match.aGoodLosses,
-    asEvilTotal: isA ? (match.aEvilWins + match.aEvilLosses) : (match.aGoodWins + match.aGoodLosses),
-    total: match.total,
-    totalWins: isA ? (match.aGoodWins + match.aEvilWins) : (match.aGoodLosses + match.aEvilLosses),
-  }
-}
-
-// Recompute properly: when row is A, row's wins as good = aGoodWins; when row is B, row's wins as good = aEvilLosses (B was good when A was evil, B won when A lost as evil)
 function getH2HDetail(rowModel, colModel) {
   if (!stats.value?.headToHead) return null
   const [a, b] = [rowModel, colModel].sort()
@@ -652,6 +649,7 @@ onUnmounted(() => {
 
 <style scoped>
 /* Head-to-head matrix */
+.h2h-note { color: var(--text2); font-size: 0.83rem; margin: 0 0 12px; line-height: 1.65; }
 .h2h-filters {
   display: flex;
   gap: 0.3rem;
@@ -798,6 +796,11 @@ onUnmounted(() => {
   border-color: var(--accent);
 }
 
+.rating-help {
+  color: var(--text2);
+  margin-bottom: 1.2rem;
+  line-height: 1.8;
+}
 .section-tabs {
   display: flex;
   gap: 0;
@@ -805,7 +808,7 @@ onUnmounted(() => {
   border-bottom: 2px solid var(--border);
 }
 .section-tab {
-  padding: 0.6rem 1.2rem;
+  padding: 0.6rem clamp(8px, 2vw, 20px);
   background: transparent;
   border: none;
   color: var(--text2);

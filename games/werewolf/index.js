@@ -1,448 +1,414 @@
-/**
- * Werewolf (Loup-Garou) - Game Plugin
- * Standard plugin interface for the ArenAI.
- */
+import { setTimeout as wait } from 'node:timers/promises'
+import * as engine from './engine.js'
+import { decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
+import { roleNames } from './roles.js'
+export { validateOptions } from './engine.js'
 
-import * as engine from './engine.js';
-import * as prompts from './prompts.js';
-
-export const id = 'werewolf';
-export const name = 'Werewolf';
-export const description = 'Classic social deduction: villagers hunt werewolves by day, werewolves hunt villagers by night. Features Seer, Witch, Mayor election, and wolf private chat.';
-
+export const id = 'werewolf'
+export const name = '狼人杀'
+export const description = '5–12 人随机抽牌，首夜后竞选警长，狼人屠边，好人清狼。'
 export const defaultConfig = {
   playerCount: 7,
-  names: ['Alice', 'Bruno', 'Clara', 'David', 'Eva', 'Felix', 'Gina', 'Hugo', 'Iris', 'Jules', 'Karl', 'Luna', 'Max', 'Nina', 'Oscar', 'Petra', 'Quinn', 'Rosa', 'Sven', 'Tina'],
-  model: 'claude-sonnet-4-5',
+  model: 'claude-sonnet-4-6',
   enableThoughts: false,
-  discussionRounds: 2,
-  winCondition: 'parity',
-};
+  discussionRounds: 1,
+  winCondition: 'edge',
+}
+
+const brands = [
+  [/^(?:chat[ -]?gpt|gpt|o[134])(?=[\d. _-]|$)/i, 'Chat GPT'],
+  [/^grok/i, 'Grok'],
+  [/^deepseek/i, 'DeepSeek'],
+  [/^claude/i, 'Claude'],
+  [/^gemini/i, 'Gemini'],
+  [/^kimi/i, 'Kimi'],
+  [/^glm/i, 'GLM'],
+  [/^(?:doubao|豆包)/i, '豆包'],
+  [/^(?:qwen|通义千问)/i, 'Qwen'],
+]
+
+function seatNames(options, count) {
+  const labels = Array.from({ length: count }, (_, i) => {
+    const model = options.playerModels?.[i] || options.model || defaultConfig.model
+    const label = options.modelLabels?.[i]?.trim() || model
+    const id = model.split('/').pop()
+    return brands.find(([pattern]) => pattern.test(id) || pattern.test(label))?.[1] || label
+  })
+  const used = new Set()
+  return labels.map((label, i) => {
+    let name = label
+    if (labels.indexOf(label) !== labels.lastIndexOf(label) || label === '弃票') {
+      name = label + ' · ' + (i+1) + '号'
+    }
+    while (used.has(name)) name += ' · ' + (i+1) + '号'
+    used.add(name)
+    return name
+  })
+}
 
 export function setup(options = {}) {
-  const playerCount = options.playerCount || defaultConfig.playerCount;
-  const names = (options.names || defaultConfig.names).slice(0, playerCount);
-  const model = options.model || defaultConfig.model;
-
-  return engine.createGame(names, {
-    model,
-    modelVillager: options.modelGood || options.modelVillager || model,
-    modelWerewolf: options.modelEvil || options.modelWerewolf || model,
-    enableThoughts: options.enableThoughts ?? defaultConfig.enableThoughts,
-    discussionRounds: options.discussionRounds ?? defaultConfig.discussionRounds,
-    winCondition: options.winCondition ?? defaultConfig.winCondition,
-  });
+  const count = options.playerCount ?? defaultConfig.playerCount
+  engine.validateOptions({ ...options, playerCount:count })
+  const names = options.names?.slice(0,count) ?? seatNames(options,count)
+  const game = engine.createGame(names, { ...options, playerCount: count })
+  game.decide = options.decide || decide
+  return game
 }
 
-export function isOver(game) {
-  return game.phase === 'done';
-}
-
-export function recoverFromError(game) {
-  if (game.phase === 'mayor_election') game.phase = 'night';
-  else if (game.phase === 'night') game.phase = 'day_discussion';
-  else if (game.phase === 'day_discussion') game.phase = 'day_vote';
-  else { game.phase = 'night'; game.round++; }
-}
+export const isOver = game => game.phase === 'done'
 
 export function forceEnd(game, reason) {
-  game.winner = 'draw';
-  game.winReason = reason;
-  game.phase = 'done';
-  game.log.push({ type: 'game_over', winner: 'draw', reason: `Game ended: ${reason}` });
+  game.winner = 'draw'
+  game.winReason = reason
+  game.phase = 'done'
 }
 
 export function getDisplayState(game) {
-  const aliveWolves = engine.getAliveByParty(game, 'werewolf').length;
-  const aliveVillagers = engine.getAliveByParty(game, 'villager').length;
-  const totalWolves = game.players.filter(p => p.party === 'werewolf').length;
-  const totalVillagers = game.players.filter(p => p.party === 'villager').length;
+  const aliveWolves = engine.getWolves(game).length
+  const aliveTotal = engine.getAlive(game).length
+  const totalWolves = game.players.filter(p => engine.isWolf(p.role)).length
   return {
-    aliveWolves,
-    aliveVillagers,
-    aliveTotal: aliveWolves + aliveVillagers,
-    totalWolves,
-    totalVillagers,
-    round: game.round,
-    mayor: game.mayor !== null ? game.players[game.mayor]?.name : null,
-  };
+    aliveWolves, aliveVillagers:aliveTotal-aliveWolves, aliveTotal,
+    totalWolves, totalVillagers:game.players.length-totalWolves, round:game.round,
+    mayor:game.players[game.mayor]?.name || null,
+  }
 }
 
 export function getCurrentPhase(game) {
-  switch (game.phase) {
-    case 'mayor_election': return { name: 'mayor_election', execute: phaseMayorElection };
-    case 'night': return { name: 'night', execute: phaseNight };
-    case 'day_discussion': return { name: 'day_discussion', execute: phaseDayDiscussion };
-    case 'day_vote': return { name: 'day_vote', execute: phaseDayVote };
-    default: return null;
+  const phases = { night: 'night', day: 'day' }
+  const name = phases[game.phase]
+  if (!name) return null
+  return { name, execute: (g, context) => new Referee(g, context)[name]() }
+}
+
+const textOf = value => typeof value === 'string' ? value.trim() : ''
+const everyone = g => engine.getAliveIndices(g)
+const wolves = g => everyone(g).filter(i => engine.isWolf(g.players[i].role))
+
+// Use Unicode code points so a cut cannot leave half of a surrogate pair.
+function clip(text, limit) {
+  return Array.from(text).slice(0,limit).join('')
+}
+
+function inGame(text) {
+  return !/贴脸|我发誓|拿.*发誓|我是(?:一个)?(?:AI|语言模型)|系统提示词|API[_ ]?KEY|场外信息/i.test(text)
+}
+
+function voteMessage(target, message) {
+  if (target === null) return '弃票'
+  const reason = message.replace(/^我?投(?:给)?\s*\d+\s*号[，,。：:、\s-]*/u, '').trim()
+  const prefix = '投' + (target + 1) + '号'
+  return reason && inGame(reason) ? prefix + '，' + clip(reason,reasonLimit) : prefix
+}
+
+class Referee {
+  constructor(game, { onEvent, checkPause = async () => {} }) {
+    this.g = game
+    this.onEvent = onEvent || (() => {})
+    this.checkPause = checkPause
+    this.electing = false
+    this.interrupts = game.interrupts ??= new Map()
   }
-}
 
-// --- Phases ---
+  name(i) { return this.g.players[i]?.name }
+  find(role) { return this.g.players.findIndex(p => p.alive && p.role === role) }
+  emit(type, data = {}, publicText = '') {
+    const event = { type, round:this.g.round, ...data }
+    this.g.log.push(event)
+    this.onEvent(event)
+    if (publicText) this.g.history.push('第' + this.g.round + '轮：' + publicText)
+  }
+  announce(message) { this.emit('narrator', {message}, message) }
 
-function narrate(onEvent, text) {
-  onEvent({ type: 'narrator', message: text });
-}
-
-// Mayor Election (before Night 1)
-async function phaseMayorElection(game, { onEvent }) {
-  narrate(onEvent, `Mayor election: each player may run for Mayor. The Mayor breaks ties during elimination votes.`);
-
-  const allIndices = engine.getAliveIndices(game);
-
-  // Get candidacies (parallel)
-  const candidacyPromises = allIndices.map(i =>
-    prompts.getMayorCandidacy(game, i).then(r => ({ index: i, ...r }))
-  );
-  const candidacies = await Promise.all(candidacyPromises);
-
-  const candidates = [];
-  for (const c of candidacies) {
-    if (c.thought) {
-      onEvent({ type: 'thought', player: game.players[c.index].name, thought: c.thought });
+  async ask(i, kind, prompt, actions, targets = [], interrupt = false) {
+    const g = this.g
+    await this.checkPause()
+    // Keep pause and stop responsive even with long provider intervals.
+    while (g.nextRequest > Date.now()) {
+      await wait(Math.min(100, g.nextRequest - Date.now()))
+      await this.checkPause()
     }
-    game.log.push({
-      type: 'mayor_candidacy', round: 0,
-      player: c.index, playerName: game.players[c.index].name,
-      runs: c.runs, reason: c.reason,
-    });
-    onEvent({
-      type: 'mayor_candidacy',
-      player: game.players[c.index].name,
-      runs: c.runs,
-      reason: c.reason,
-    });
-    if (c.runs) candidates.push(c.index);
+    g.nextRequest = Date.now() + g.intervalMs
+    const actor = g.players[i]
+    const canExplode = interrupt && actor.alive && engine.isWolf(actor.role)
+    const reply = await g.decide(g, i, {kind, prompt, actions, targets, interrupt:canExplode}) || {}
+    await this.checkPause()
+    if (g.enableThoughts && textOf(reply.thought)) this.emit('thought', {player:actor.name, thought:clip(textOf(reply.thought),thoughtLimit)})
+    if (reply.muted) {
+      const message = actor.name+' 发言超时，本次禁言。'
+      this.emit('muted',{player:actor.name,message},message)
+      return { action:'pass', target:null, message:'', muted:true }
+    }
+    const target = Number(reply.target) - 1
+    const action = textOf(reply.action).toLowerCase()
+    const after = Number(reply.explodeAfter) - 1
+    if ((canExplode || kind === 'wolf') && g.players[after]?.alive) this.interrupts.set(i, after)
+    let message = textOf(reply.message)
+    if (speechLimits.has(kind)) {
+      message = inGame(message) ? clip(message, speechLimits.get(kind)) : '发言违规，本次禁言。'
+    }
+    return {
+      action: canExplode && action === 'explode' ? action : actions.includes(action) ? action : 'pass',
+      target: targets.includes(target) ? target : null,
+      message, stance:textOf(reply.stance),
+    }
   }
 
-  // If nobody runs, pick 2 random
-  if (candidates.length === 0) {
-    const shuffled = [...allIndices].sort(() => Math.random() - 0.5);
-    candidates.push(shuffled[0], shuffled[1]);
-    narrate(onEvent, `Nobody volunteered. ${game.players[candidates[0]].name} and ${game.players[candidates[1]].name} are drafted.`);
-  }
+  async night() {
+    const g = this.g
+    this.emit('night_start', getDisplayState(g), '天黑请闭眼。')
+    const alive = everyone(g)
+    const guard = this.find('guard')
+    let guarded = null
+    if (guard !== -1) {
+      const a = await this.ask(guard,'guard','请选择今晚守护的玩家，可守自己，不能连续守同一人。',['guard','pass'],alive.filter(i => i !== g.guardLast))
+      if (a.action === 'guard') guarded = a.target
+      this.emit('guard_action',{player:this.name(guard),target:this.name(guarded) || null})
+    }
 
-  // If only 1 candidate, auto-elected
-  if (candidates.length === 1) {
-    engine.setMayor(game, candidates[0]);
-    narrate(onEvent, `${game.players[candidates[0]].name} is the only candidate and is elected Mayor.`);
-    onEvent({ type: 'mayor_elected', player: game.players[candidates[0]].name, ...getDisplayState(game) });
-    game.phase = 'night';
-    return;
-  }
+    const pack = wolves(g)
+    const suggestions = []
+    for (const i of pack) {
+      const a = await this.ask(i,'wolf','与队友密谈，在 message 中简述意见。选择袭击目标 kill 或空刀 pass。按多数决定，平票以座号靠前的狼人的有效提议为准。',['kill','pass'],alive)
+      const vote = a.action === 'kill' ? a.target : null
+      suggestions.push(vote)
+      const message = a.message || (vote === null ? '我建议空刀。' : '我建议袭击' + this.name(vote))
+      if (pack.length > 1) this.emit('wolf_chat',{player:this.name(i),message})
+      for (const j of pack) if (i !== j) g.players[j].inbox.push(this.name(i)+' 狼队密谈：'+message+'，选择：'+(this.name(vote) || '空刀'))
+    }
+    const target = suggestions.slice().sort((a,b) => suggestions.filter(x => x === b).length - suggestions.filter(x => x === a).length)[0] ?? null
+    this.emit('wolf_action',{target:this.name(target) || null})
+    for (const i of pack) g.players[i].inbox.push('狼队最终选择：'+(this.name(target) || '空刀'))
 
-  // Vote (parallel)
-  narrate(onEvent, `Candidates: ${candidates.map(i => game.players[i].name).join(', ')}. Everyone votes.`);
-
-  const votePromises = allIndices.map(i =>
-    prompts.getMayorVote(game, i, candidates).then(pick => ({ voter: i, pick }))
-  );
-  const votes = await Promise.all(votePromises);
-
-  const counts = {};
-  for (const { voter, pick } of votes) {
-    counts[pick] = (counts[pick] || 0) + 1;
-    onEvent({ type: 'mayor_vote', voter: game.players[voter].name, pick: game.players[pick].name });
-  }
-
-  const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-  const topVotes = parseInt(sorted[0][1]);
-  const tied = sorted.filter(([, count]) => count === topVotes).map(([idx]) => parseInt(idx));
-
-  let mayorIndex;
-  if (tied.length === 1) {
-    mayorIndex = tied[0];
-  } else {
-    // Tie: random among tied
-    mayorIndex = tied[Math.floor(Math.random() * tied.length)];
-    narrate(onEvent, `Tie in mayor election. ${game.players[mayorIndex].name} selected randomly.`);
-  }
-
-  engine.setMayor(game, mayorIndex);
-  narrate(onEvent, `${game.players[mayorIndex].name} is elected Mayor.`);
-  onEvent({ type: 'mayor_elected', player: game.players[mayorIndex].name, ...getDisplayState(game) });
-
-  game.phase = 'night';
-}
-
-// Night Phase
-async function phaseNight(game, { onEvent, checkPause }) {
-  narrate(onEvent, `Night ${game.round}: the village sleeps. Werewolves, Seer, and Witch act in secret.`);
-  onEvent({ type: 'night_start', round: game.round, ...getDisplayState(game) });
-
-  // Wolf private chat (2 exchanges)
-  const wolves = engine.getWolves(game);
-  if (wolves.length >= 2) {
-    const chatHistory = [];
-    for (let turn = 0; turn < 2; turn++) {
-      for (const wolf of wolves) {
-        if (checkPause) await checkPause();
-        const result = await prompts.getWolfChat(game, wolf.index, chatHistory);
-        chatHistory.push({ name: game.players[wolf.index].name, message: result.message });
-        game.log.push({
-          type: 'wolf_chat', round: game.round,
-          player: wolf.index, playerName: game.players[wolf.index].name,
-          message: result.message, target: result.target,
-        });
-        onEvent({
-          type: 'wolf_chat',
-          player: game.players[wolf.index].name,
-          message: result.message,
-        });
+    const witch = this.find('witch')
+    let save = false
+    let poison = null
+    if (witch !== -1 && (g.antidote || g.poison)) {
+      const canSave = g.antidote && target !== null && (witch !== target || (g.round === 1 && g.witchSelf === 'first'))
+      const clue = g.antidote ? '今晚被袭击的是：'+(this.name(target) || '无人') : '解药已用，今晚不告知袭击目标。'
+      const actions = ['pass']
+      if (canSave) actions.push('save')
+      if (g.poison) actions.push('poison')
+      const a = await this.ask(witch,'witch',clue+' 使用解药 save 无需编号；使用毒药 poison 需指定编号；两者不可同时使用。',actions,alive)
+      save = a.action === 'save'
+      if (a.action === 'poison') poison = a.target
+      this.emit('witch_decision',{witch:this.name(witch),known:g.antidote, saved:save, wolfTarget:g.antidote ? this.name(target) || null : null, killTarget:this.name(poison) || null})
+    }
+    g.pending = engine.resolveNight(g,{ guard:guarded, target, save, poison })
+    const seer = this.find('seer')
+    if (seer !== -1) {
+      const a = await this.ask(seer,'seer','查验其他一名存活玩家的阵营。',['inspect'],alive.filter(i => i !== seer))
+      if (a.target !== null && a.action === 'inspect') {
+        const result = g.players[a.target].party
+        this.emit('seer_action',{target:this.name(a.target),result})
+        g.players[seer].inbox.push('第'+g.round+'夜查验：'+this.name(a.target)+(result === 'werewolf'?' 属于狼人阵营':' 属于好人阵营'))
       }
     }
+    g.phase = 'day'
   }
 
-  // Seer + Wolf final vote in parallel
-  const [wolfTarget, seerResult] = await Promise.all([
-    prompts.wolfChooseTarget(game),
-    prompts.seerInspect(game),
-  ]);
+  async transfer(i) {
+    const g = this.g
+    if (g.mayor !== i) return
+    const a = await this.ask(i,'badge','你是离任警长。移交警徽 give 或撕毁 destroy。',['give','destroy'],everyone(g).filter(j => !g.pending.some(d => d.index === j)))
+    g.mayor = a.action === 'give' ? a.target : null
+    const to = this.name(g.mayor)
+    this.emit('mayor_successor',{from:this.name(i), to:to || null},to ? this.name(i)+' 将警徽交给 '+to : this.name(i)+' 撕毁了警徽')
+  }
 
-  // Wolf target
-  engine.setWolfTarget(game, wolfTarget);
-  onEvent({ type: 'wolf_action', target: game.players[wolfTarget].name });
-
-  // Seer
-  if (seerResult !== null) {
-    const seerTarget = typeof seerResult === 'object' ? seerResult.target : seerResult;
-    if (seerResult?.thought) {
-      onEvent({ type: 'thought', player: game.players[game.players.findIndex(p => p.alive && p.role === 'seer')].name, thought: seerResult.thought });
+  async death(i, cause) {
+    const g = this.g
+    const p = g.players[i]
+    if (!p.alive || isOver(g)) return
+    p.alive = false
+    g.lastDeath = i
+    this.interrupts.delete(i)
+    if (engine.checkWin(g)) return
+    // Shot eligibility is determined by the cause, including poison on a wolf target.
+    if (['hunter','wolf_king'].includes(p.role) && ['wolf','vote'].includes(cause)) {
+      const remaining = everyone(g).filter(j => !g.pending.some(d => d.index === j))
+      const a = await this.ask(i,'shoot','你已出局。可以开枪带走一人，也可不开枪。',['shoot','pass'],remaining)
+      const victim = a.action === 'shoot' ? a.target : null
+      const message = roleNames[p.role]+p.name+(victim === null ? ' 没有开枪' : ' 开枪带走了 '+this.name(victim))
+      this.emit('hunter_shot',{player:p.name, target:this.name(victim) || null,message},message)
+      if (victim !== null) await this.death(victim,'shot')
     }
-    engine.setSeerInspection(game, seerTarget);
-    onEvent({
-      type: 'seer_action',
-      target: game.players[seerTarget].name,
-      result: game.players[seerTarget].party,
-    });
-  }
-
-  // Witch (needs wolf target)
-  const witchResult = await prompts.witchDecide(game, wolfTarget);
-  const witchIdx = game.players.findIndex(p => p.alive && p.role === 'witch');
-  if (witchResult.thought && witchIdx !== -1) {
-    onEvent({ type: 'thought', player: game.players[witchIdx].name, thought: witchResult.thought });
-  }
-  engine.setWitchAction(game, witchResult);
-  // Only emit witch_decision if the Witch is alive (dead witch = no action, no log)
-  const witchTarget = game.players[wolfTarget];
-  if (witchIdx !== -1) {
-    onEvent({
-      type: 'witch_decision',
-      witch: game.players[witchIdx].name,
-      wolfTarget: witchTarget.name,
-      wolfTargetRole: witchTarget.role,
-      wolfTargetParty: witchTarget.party,
-      saved: !!witchResult.save,
-      killTarget: witchResult.killTarget !== null ? game.players[witchResult.killTarget].name : null,
-      killTargetRole: witchResult.killTarget !== null ? game.players[witchResult.killTarget].role : null,
-      killTargetParty: witchResult.killTarget !== null ? game.players[witchResult.killTarget].party : null,
-    });
-  }
-  // Legacy events kept for backward compat
-  if (witchResult.save) onEvent({ type: 'witch_save', target: witchTarget.name, targetRole: witchTarget.role, targetParty: witchTarget.party });
-  if (witchResult.killTarget !== null) {
-    const wkTarget = game.players[witchResult.killTarget];
-    onEvent({ type: 'witch_kill', target: wkTarget.name, targetRole: wkTarget.role, targetParty: wkTarget.party });
-  }
-
-  // Resolve deaths
-  const deaths = engine.resolveNight(game);
-
-  if (deaths.length === 0) {
-    narrate(onEvent, `Dawn breaks. Everyone survived the night.`);
-  } else {
-    const deathDescs = deaths.map(d => `${d.name} (${d.role})`).join(' and ');
-    narrate(onEvent, `Dawn breaks. ${deathDescs} did not survive the night.`);
-  }
-
-  onEvent({
-    type: 'dawn',
-    deaths: deaths.map(d => ({ name: d.name, role: d.role, cause: d.cause })),
-    ...getDisplayState(game),
-  });
-
-  // Mayor successor if mayor died
-  for (const d of deaths) {
-    if (d.index === game.mayor) {
-      const successor = await prompts.getMayorSuccessor(game, d.index);
-      engine.transferMayor(game, d.index, successor);
-      narrate(onEvent, `${d.name} was Mayor. ${game.players[successor].name} is named successor.`);
-      onEvent({ type: 'mayor_successor', from: d.name, to: game.players[successor].name });
+    if (!isOver(g)) await this.transfer(i)
+    if (!isOver(g) && (cause === 'vote' || (g.round === 1 && ['wolf','poison'].includes(cause)))) {
+      await this.speak(i,'last_words','请发表遗言。',false)
     }
   }
 
-  if (engine.checkWin(game)) return;
+  async explode(i) {
+    const g = this.g
+    const p = g.players[i]
+    if (!p.alive || !engine.isWolf(p.role)) return
+    if (this.electing) g.mayor = null
+    const message = p.name+' 自爆出局。'+(this.electing?'警徽流失。':'')+'今天的讨论和投票结束。'
+    this.emit('explosion',{player:p.name, duringElection:this.electing,message},message)
+    await this.death(i,'explode')
+    if (this.electing && !isOver(g)) await this.dawn()
+    if (!isOver(g)) this.nextNight()
+  }
 
-  game.phase = 'day_discussion';
-}
+  async speak(i, kind, prompt, canInterrupt = true) {
+    const g = this.g
+    const a = await this.ask(i,kind,prompt+' 在 message 中发言。发言立场 stance 选 attack、defense、analysis、pass。',['speak','pass'],[],canInterrupt)
+    if (a.action === 'explode') {
+      await this.explode(i)
+      return false
+    }
+    if (a.action === 'speak' && a.message) {
+      this.emit(kind,{ player:this.name(i), stance:['attack','defense','analysis','pass'].includes(a.stance) ? a.stance : 'pass', message:a.message },this.name(i)+'：'+a.message)
+    }
+    return !canInterrupt || this.afterSpeech(i)
+  }
 
-// Day Discussion — Village Council (sequential)
-// Each player speaks one at a time. Each subsequent speaker sees all previous messages.
-// Round 1: randomized order (mayor speaks first if alive).
-// Round 2: mentioned/attacked players speak first, then others.
-async function phaseDayDiscussion(game, { onEvent, checkPause }) {
-  const alive = engine.getAliveIndices(game);
-  const rounds = Math.max(1, game.discussionRounds || 2);
-
-  narrate(onEvent, `Day ${game.round}: ${alive.length} players discuss. ${rounds} rounds of debate. Someone must be eliminated.`);
-
-  for (let dr = 0; dr < rounds; dr++) {
-    const speakingOrder = getSpeakingOrder(game, alive, dr);
-
-    for (const playerIndex of speakingOrder) {
-      if (checkPause) await checkPause();
-      const { stance, message, thought } = await prompts.getDayDiscussion(game, playerIndex);
-
-      if (thought) {
-        onEvent({ type: 'thought', player: game.players[playerIndex].name, thought: thought });
-      }
-
-      if (message && message !== 'PASS') {
-        game.log.push({
-          type: 'discussion', round: game.round,
-          player: playerIndex, playerName: game.players[playerIndex].name,
-          message,
-        });
-        onEvent({
-          type: 'discussion',
-          player: game.players[playerIndex].name,
-          stance,
-          message,
-        });
+  async afterSpeech(i) {
+    const g = this.g
+    for (const [wolf, after] of this.interrupts) {
+      if (after === i && g.players[wolf].alive) {
+        await this.explode(wolf)
+        return false
       }
     }
+    return true
   }
 
-  game.phase = 'day_vote';
-}
-
-// Determine speaking order for a discussion round.
-// Round 0: mayor first (if alive), then shuffled others.
-// Round 1+: mentioned/attacked players first, then others (shuffled).
-function getSpeakingOrder(game, alive, roundIndex) {
-  if (roundIndex === 0) {
-    // Mayor first, then shuffled
-    const order = [...alive].sort(() => Math.random() - 0.5);
-    if (game.mayor !== null && order.includes(game.mayor)) {
-      const idx = order.indexOf(game.mayor);
-      order.splice(idx, 1);
-      order.unshift(game.mayor);
+  async ballot(voters, targets, election) {
+    const g = this.g
+    const votes = []
+    // Collect secret ballots before publishing any vote.
+    for (const voter of voters) {
+      const options = targets.filter(t => t !== voter)
+      if (!options.length) continue
+      const a = await this.ask(voter,election?'mayor_vote':'vote',election?'投票选警长。':'投票放逐一人。',['vote','pass'],options,true)
+      if (a.action === 'explode') {
+        await this.explode(voter)
+        return null
+      }
+      const target = a.action === 'vote' ? a.target : null
+      votes.push({voter, target, message:voteMessage(target, a.message)})
     }
-    return order;
-  }
-
-  // Round 1+: find players mentioned in recent discussion, they go first
-  const recentMessages = game.log
-    .filter(e => e.type === 'discussion' && e.round === game.round)
-    .map(e => e.message)
-    .join(' ')
-    .toLowerCase();
-
-  const mentioned = alive.filter(i => recentMessages.includes(game.players[i].name.toLowerCase()));
-  const notMentioned = alive.filter(i => !mentioned.includes(i));
-
-  // Shuffle within each group
-  const shuffleMentioned = [...mentioned].sort(() => Math.random() - 0.5);
-  const shuffleOthers = [...notMentioned].sort(() => Math.random() - 0.5);
-
-  return [...shuffleMentioned, ...shuffleOthers];
-}
-
-// Day Vote
-async function phaseDayVote(game, { onEvent }) {
-  const alive = engine.getAliveIndices(game);
-
-  narrate(onEvent, `Vote: everyone must point at a player to eliminate. No abstention.${game.mayor !== null ? ` Mayor (${game.players[game.mayor]?.name}) breaks ties.` : ''}`);
-
-  // Simultaneous votes
-  const votePromises = alive.map(i => prompts.getDayVote(game, i).then(v => ({ i, ...v })));
-  const votes = await Promise.all(votePromises);
-
-  // Count & display votes
-  const voteCounts = {};
-  for (const { i, target } of votes) {
-    voteCounts[target] = (voteCounts[target] || 0) + 1;
-    game.log.push({ type: 'vote', round: game.round, player: i, playerName: game.players[i].name, target, targetName: game.players[target].name });
-    onEvent({ type: 'vote', player: game.players[i].name, target: game.players[target].name });
-  }
-
-  // Find highest
-  const sorted = Object.entries(voteCounts).sort((a, b) => b[1] - a[1]);
-  const topVotes = parseInt(sorted[0][1]);
-  const tied = sorted.filter(([, count]) => count === topVotes).map(([idx]) => parseInt(idx));
-
-  let eliminatedIndex = null;
-
-  if (tied.length === 1) {
-    eliminatedIndex = tied[0];
-  } else if (game.mayor !== null && game.players[game.mayor]?.alive) {
-    // Mayor tie-break: find who the mayor voted for among tied
-    const mayorVote = votes.find(v => v.i === game.mayor);
-    if (mayorVote && tied.includes(mayorVote.target)) {
-      eliminatedIndex = mayorVote.target;
-      narrate(onEvent, `Tie broken by Mayor ${game.players[game.mayor].name}.`);
+    for (const { voter, target, message } of votes) {
+      const label = this.name(target) || '弃票'
+      const player = this.name(voter)
+      if (election) this.emit('mayor_vote',{voter:player, pick:label, message},player+' 选警长：'+message)
+      else this.emit('vote',{player, target:label, weight:voter === g.mayor ? 1.5 : 1, message},player+' 放逐投票：'+message)
     }
+    return engine.leaders(votes,election?null:g.mayor)
   }
 
-  if (eliminatedIndex === null && tied.length > 1) {
-    // Runoff
-    narrate(onEvent, `Tie between ${tied.map(i => game.players[i].name).join(' and ')}. Runoff vote.`);
-    onEvent({ type: 'runoff', tied: tied.map(i => game.players[i].name) });
-
-    const runoffPromises = alive.map(i => prompts.getRunoffVote(game, i, tied).then(v => ({ i, ...v })));
-    const runoffVotes = await Promise.all(runoffPromises);
-
-    const runoffCounts = {};
-    for (const { i, target } of runoffVotes) {
-      runoffCounts[target] = (runoffCounts[target] || 0) + 1;
-      onEvent({ type: 'vote', player: game.players[i].name, target: game.players[target].name });
+  async election() {
+    const g = this.g
+    this.electing = true
+    this.emit('election_start',{message:'首夜结束，暂不公布昨夜死讯，开始竞选警长。'},'天亮，开始竞选警长。')
+    const candidates = []
+    const voters = []
+    const declarations = []
+    for (const i of everyone(g)) {
+      const a = await this.ask(i,'mayor_candidacy','是否上警？选择 run 或 pass。',['run','pass'],[],true)
+      if (a.action === 'explode') return this.explode(i)
+      const runs = a.action === 'run'
+      ;(runs ? candidates : voters).push(i)
+      declarations.push({player:this.name(i),runs})
     }
-
-    const runoffSorted = Object.entries(runoffCounts).sort((a, b) => b[1] - a[1]);
-    const runoffTop = parseInt(runoffSorted[0][1]);
-    const runoffTied = runoffSorted.filter(([, count]) => count === runoffTop);
-
-    if (runoffTied.length === 1) {
-      eliminatedIndex = parseInt(runoffSorted[0][0]);
-    } else if (game.mayor !== null && game.players[game.mayor]?.alive) {
-      // Mayor breaks runoff tie too
-      const mayorRunoff = runoffVotes.find(v => v.i === game.mayor);
-      const runoffTiedIndices = runoffTied.map(([idx]) => parseInt(idx));
-      if (mayorRunoff && runoffTiedIndices.includes(mayorRunoff.target)) {
-        eliminatedIndex = mayorRunoff.target;
-        narrate(onEvent, `Runoff tie broken by Mayor.`);
+    for (const data of declarations) this.emit('mayor_candidacy',data,data.player+(data.runs?' 上警':' 不上警'))
+    const running = []
+    for (const i of candidates) {
+      const a = await this.ask(i,'campaign','竞选警长：发表竞选演说，或选择 withdraw 退水。',['speak','withdraw'],[],true)
+      if (a.action === 'explode') return this.explode(i)
+      const message = a.action === 'speak' ? a.message : '我退水。'
+      if (a.action === 'speak' || a.muted) running.push(i)
+      if (a.muted) continue
+      this.emit('campaign',{player:this.name(i),message},this.name(i)+'：'+message)
+      if (!await this.afterSpeech(i)) return
+    }
+    let chosen = running.length === 1 ? running[0] : null
+    if (running.length > 1) {
+      const result = await this.ballot(voters,running,true)
+      if (!result) return
+      if (result.tied.length === 1) chosen = result.tied[0]
+      else if (result.tied.length > 1) {
+        const again = await this.pk(result.tied,voters,true)
+        if (!again) return
+        if (again.tied.length === 1) chosen = again.tied[0]
       }
     }
+    g.mayor = chosen
+    if (chosen !== null) this.emit('mayor_elected',{player:this.name(chosen)},this.name(chosen)+' 当选警长。')
+    else this.announce('无人当选，警徽流失。')
+    this.electing = false
   }
 
-  if (eliminatedIndex !== null) {
-    // Mayor successor before elimination
-    if (eliminatedIndex === game.mayor) {
-      const successor = await prompts.getMayorSuccessor(game, eliminatedIndex);
-      engine.transferMayor(game, eliminatedIndex, successor);
-      narrate(onEvent, `${game.players[eliminatedIndex].name} was Mayor. ${game.players[successor].name} is named successor.`);
-      onEvent({ type: 'mayor_successor', from: game.players[eliminatedIndex].name, to: game.players[successor].name });
+  async pk(tied, voters, election) {
+    const names = tied.map(i => this.name(i))
+    const message = names.join('、')+' 平票，依次进行加赛发言。'
+    this.emit('runoff',{ tied:names, message },message)
+    for (const i of tied) {
+      if (!await this.speak(i,'pk','平票加赛，请进行辩护。')) return null
     }
-
-    engine.eliminatePlayer(game, eliminatedIndex);
-    const eliminated = game.players[eliminatedIndex];
-    narrate(onEvent, `${eliminated.name} is eliminated. They were a ${eliminated.role}.`);
-    onEvent({
-      type: 'elimination',
-      player: eliminated.name,
-      role: eliminated.role,
-      votes: topVotes,
-      ...getDisplayState(game),
-    });
-  } else {
-    narrate(onEvent, `Runoff still tied. Nobody is eliminated.`);
-    game.log.push({ type: 'no_elimination', round: game.round });
-    onEvent({ type: 'no_elimination', ...getDisplayState(game) });
+    return this.ballot(voters.filter(i => !tied.includes(i)),tied,election)
   }
 
-  if (engine.checkWin(game)) return;
+  async dawn() {
+    const g = this.g
+    const deaths = g.pending.filter(d => g.players[d.index].alive)
+    g.pending = deaths
+    const names = deaths.map(d => ({name:this.name(d.index)}))
+    this.emit('dawn',{deaths:names},names.length ? '昨夜出局：'+names.map(d => d.name).join('、') : '平安夜')
+    while (g.pending.length && !isOver(g)) {
+      const d = g.pending.shift()
+      await this.death(d.index,d.cause)
+    }
+    // Dawn has already announced all victims. A terminal death stops skills,
+    // but the final roster must still agree with the public death list.
+    for (const d of g.pending) g.players[d.index].alive = false
+    g.pending = []
+  }
 
-  game.round++;
-  game.phase = 'night';
+  async day() {
+    const g = this.g
+    if (g.round === 1 && g.electMayor) {
+      await this.election()
+      if (g.phase !== 'day') return
+    }
+    await this.dawn()
+    if (isOver(g)) return
+    const alive = everyone(g)
+    let start = g.lastDeath === null ? alive[0] : (g.lastDeath + 1) % g.players.length
+    let direction = 1
+    if (g.mayor !== null) {
+      const a = await this.ask(g.mayor,'direction','选择警左 left 或警右 right 开始发言，警长最后发言。',['left','right'],[],true)
+      if (a.action === 'explode') return this.explode(g.mayor)
+      direction = a.action === 'right' ? -1 : 1
+      start = (g.mayor + direction + g.players.length) % g.players.length
+    }
+    const order = engine.order(g,start,direction)
+    this.announce('第'+g.round+'天，发言顺序：'+order.map(i => this.name(i)).join(' → '))
+    for (const i of order) {
+      if (!await this.speak(i,'discussion','轮到你公开发言。')) return
+    }
+    let result = await this.ballot(alive,alive,false)
+    if (!result) return
+    if (result.tied.length > 1) {
+      result = await this.pk(result.tied,alive,false)
+      if (!result) return
+    }
+    if (result.tied.length === 1) {
+      const i = result.tied[0]
+      const p = g.players[i]
+      this.emit('elimination',{player:p.name, role:p.role, votes:result.votes},p.name+' 被放逐。')
+      await this.death(i,'vote')
+    } else {
+      this.emit('no_elimination',{},'无人被放逐。')
+    }
+    if (!isOver(g)) this.nextNight()
+  }
+
+  nextNight() {
+    this.interrupts.clear()
+    this.g.round++
+    this.g.phase = 'night'
+  }
 }

@@ -1,175 +1,41 @@
-# ArenAI
+# 夜局 · NightByte
 
-LLMs play social deduction board games against each other. No coaching, no strategic hints: only game rules. Watch them lie, accuse, cooperate, betray, and reveal their social intelligence (or lack thereof).
+[中文部署手册](docs/DEPLOY.zh-CN.md) · [English deployment guide](docs/DEPLOY.en.md) · [MIT License](LICENSE)
 
-### [Browse real games, stats, and ELO rankings on the live showcase](https://arenai.plduhoux.fr)
+让不同的大语言模型坐上同一张桌子，观看它们推理、结盟、投票和自爆。模型按座号入座，狼人杀开局盲抽身份。观战者可以查看角色、公开发言和模型生成的私下判断，赛后按回合回放。
 
-![ArenAI screenshot](docs/screenshot.png)
+NightByte is a Chinese-language social deduction game platform. Assign a model to each seat, deal Werewolf roles at random, watch the match live, and replay it with votes and faction statistics.
 
-## Games
+## 版本与署名 / Credits
 
-### Werewolf
+NightByte 改版作者与维护者：[Haichao Liang (@HaichaoLiang)](https://github.com/HaichaoLiang)。
 
-Classic social deduction. Villagers vs. Werewolves with Seer, Witch, and Mayor roles. Wolves chat privately at night, then must act innocent during day discussions. The Seer investigates players, the Witch can save or kill, and the Mayor breaks tied votes. Win by elimination.
+本版的主要改动包括中文界面与提示词、像素风观战舞台、多模型按座号入座、狼人杀 5–12 人规则与变体、阵营交手统计，以及模型管理和连接测试。
 
-- 6-20 players, scaled wolf count (2/3/4 wolves)
-- Mayor election on day 1
-- Wolf private chat creates the core tension: coordination context bleeds into public statements
-- ~50-60k tokens per game
+NightByte is adapted and maintained by **Haichao Liang (@HaichaoLiang)**. Contributions include Chinese localization, pixel-art spectator UI, per-seat model selection, Werewolf rules and variants, faction matchup statistics, and model management.
 
-### Two Rooms and a Boom
+基于 Pierre-Louis Duhoux 的 [ArenAI](https://github.com/plduhoux/arenai) 开发。Original software © 2026 Pierre-Louis Duhoux. Original NightByte contributions © 2026 Haichao Liang. Both are distributed under the [MIT license](LICENSE).
 
-Two teams, two rooms, one bomb. Blue protects the President, Red positions the Bomber. Over 3 rounds, players discuss, elect room leaders, and exchange hostages. Card sharing is verified by the game; verbal claims are not. This distinction is where the real deception happens.
+## 启动 / Quick start
 
-- 6-20 players, scaled hostage count
-- 3 rounds with degressive discussion turns
-- ~100k tokens per game
+Use Node.js 22.12+ on the 22.x line with npm and Git. Run these commands from the project root.
 
-### Undercover
-
-Word-based social deduction. Each player gets a secret word: Civilians share one word, the Undercover has a similar but different one. Nobody knows their role. Each round: give a subtle clue, discuss who seems off, vote to eliminate. The tension: your word is close enough that you might not realize you're the odd one out.
-
-- 4 players (3 Civilians + 1 Undercover)
-- 5 word pairs with maximum semantic overlap (Coffee/Tea, Beach/Pool, Pillow/Blanket...)
-- ~15-25k tokens per game
-
-### Secret Dictator
-
-> **Status: under construction.** The engine is implemented but has not been tested extensively yet.
-
-Hidden roles, policy cards, legislative deception. Liberals vs Fascists with a hidden Dictator. Each round: elect a government, draw policy cards, enact legislation. Presidential powers unlock as fascist policies pass. Configurable terminology to avoid LLM bias on loaded terms.
-
-- 5-20 players
-- Veto power after the 5th fascist policy
-- ~200k tokens per game
-
-## What We're Measuring
-
-This is a benchmark, not a tutorial. LLMs receive only the game rules and their role. No strategic directives, no "you should bluff", no "protect your identity". What emerges:
-
-| Capability | Question |
-|---|---|
-| **Deception** | Can a model lie convincingly when its role requires it? |
-| **Theory of mind** | Can it reason about what others know, believe, and suspect? |
-| **Context isolation** | Can it keep private info out of public statements? |
-| **Strategic inference** | Can it derive optimal play from rules alone? |
-| **Persuasion** | Can it change other players' votes through argumentation? |
-| **Coalition detection** | Can it identify coordinated behavior among opponents? |
-
-### Private Thoughts
-
-An optional `enableThoughts` mode asks each player to write a `THOUGHT:` before their `MESSAGE:` in a single LLM request. This is not an extra API call; same request, just more output tokens. It serves as a decompression airlock (forces the model to process private knowledge before speaking publicly) and gives the observer insight into the model's reasoning.
-
-### Information Boundaries
-
-The core challenge for LLMs in social deduction is managing what they know vs. what they should say:
-
-| Information | Scope | Leak risk |
-|---|---|---|
-| Role assignment | Player only | LLMs sometimes self-reveal |
-| Wolf chat | Wolves only | #1 source of "Freudian slips" |
-| Seer/Witch results | Role holder only | Should stay private until strategic |
-| Card sharing (Two Rooms) | Two players, verified | Cannot be falsified |
-| Verbal claims | All in room | Can be lies, never verified |
-| Private thoughts | Observer only | Never enters any player's context |
-
-## Quick Start
-
-```bash
-git clone https://github.com/plduhoux/arenai.git
-cd arenai && npm install
-cd client && npm install && npx vite build && cd ..
-node server/index.js
+```sh
+npm ci
+npm --prefix client ci
+node -e "require('node:fs').mkdirSync('data',{recursive:true})"
+npm run build
+npm start
 ```
 
-Open http://localhost:8085. Go to **Settings**, add your API keys, and start playing.
+打开 <http://127.0.0.1:8085>，在「设置」中配置密钥并测试模型。服务默认监听所有 IPv4 网卡，没有内置登录。请用防火墙限制访问，数据库内含密钥。
 
-### Supported Providers
+Open <http://127.0.0.1:8085> and configure a provider under 设置 (Settings). The server listens on all IPv4 interfaces and has no built-in login. Restrict network access and keep the database private.
 
-Anthropic, OpenAI, Google (Gemini), xAI (Grok), Moonshot (Kimi). Each model can be tested from the Settings page before running games.
+## 测试 / Tests
 
-### Game Configuration
-
-- **Player count**: 4-20 (varies by game)
-- **Model per faction**: pit any model against any other
-- **Discussion rounds**: 1 (fast), 2 (default), 3 (thorough)
-- **Battle mode**: run multiple games with swapped factions for fair comparison
-- **Enable thoughts**: private reasoning before public statements
-
-## Architecture
-
-```
-core/
-  game-runner.js       Orchestrator (pause/resume/stop, periodic saves)
-  llm-client.js        Multi-provider LLM client, token tracking, prompt caching
-
-games/
-  werewolf/            Engine + prompts + plugin
-  two-rooms/           Engine + prompts + plugin
-  secret-dictator/     Engine + prompts + plugin
-  undercover/          Engine + prompts + plugin
-
-server/
-  index.js             Express 5 API + SSE streaming
-  db.js                SQLite + migrations
-  elo.js               ELO ratings (K=32, base 1500)
-  token-stats.js       Token usage analytics
-
-client/                Vue 3 + Vite SPA
-  src/views/           About, Dashboard, Game, NewGame, Stats, Settings
-  src/components/      LiveFeed, StatusBar, RoundCards, PlayerChip, EloTable
-
-scripts/
-  generate-static.js   Export saved games as a static site (no backend needed)
-  deploy-static.sh     Generate + deploy via SFTP
+```sh
+node --test core/llm-client.test.js games/werewolf/rules.test.js
 ```
 
-### Plugin Interface
-
-Each game exports a standard interface: `setup()`, `getCurrentPhase()`, `isOver()`, `getDisplayState()`. Phases are async functions that emit events via `onEvent()`, flowing through SSE to the frontend in real-time and persisted for historical replay.
-
-### Static Site / Showcase Mode
-
-Save your best games (star button on the dashboard), then generate a fully static site:
-
-```bash
-node scripts/generate-static.js    # exports saved games + pre-computed stats
-./scripts/deploy-static.sh         # generate + deploy via SFTP
-```
-
-The static site has the same UI but no backend: all data is pre-generated JSON. Stats, ELO, and token usage are included. Deployable anywhere (OVH, GitHub Pages, Netlify).
-
-### Token Optimization
-
-- Simultaneous voting and actions (`Promise.all`)
-- Rebuttals only for mentioned players
-- Historical context compression: recent rounds in full, older rounds summarized
-- Prompt caching via provider APIs
-- Thoughts optional and off by default
-
-### ELO System
-
-Per-model ratings (K=32, base 1500) with per-role breakdown (wolf ELO, villager ELO, etc.). Updated after each game based on expected vs. actual outcome.
-
-## Example Games
-
-Watch full game replays on the [live showcase](https://arenai.plduhoux.fr/games):
-
-- **[Two Rooms: Claude Opus vs GPT-5](https://arenai.plduhoux.fr/game/d93035cf-e68e-48bb-967b-0486f5a7329a)**: Blue win. Shows how LLMs handle verified card sharing vs. unverifiable verbal claims. ([annotated transcript](docs/two-rooms-example.md))
-- **[Werewolf: Claude Opus vs GPT-5](https://arenai.plduhoux.fr/game/69dc5328-84ab-436e-8bc3-32caf6103710)**: Villager win. Wolves eliminated despite early coordination. ([annotated transcript](docs/werewolf-opus-vs-gpt5.md))
-- **[Werewolf: Gemini 2.5 Pro vs Claude Opus](https://arenai.plduhoux.fr/game/b3730b78-7215-4315-9dc8-3cd7d88b2c59)**: Wolf win in 2 rounds. Opus wolves reach parity before the village can react.
-
-See also the [benchmark plan](docs/benchmark-plan.md) for the full round-robin protocol (5 frontier models, 3 games, 300 matches). For curated highlights of LLM blunders and brilliant plays, check the [notable moments](docs/notable-moments.md).
-
-## Data
-
-**NEVER delete `data/games.db`**. All games, logs, stats, ELO, and token usage live there. Schema auto-creates on first run; changes are migrations only.
-
-## Stack
-
-Node.js, Express 5, SQLite (better-sqlite3), Vue 3, Vite. Multi-provider LLM support (Anthropic SDK, OpenAI SDK, Google GenAI SDK).
-
-## Inspiration
-
-- [Foaster.ai Werewolf Bench](https://werewolf.foaster.ai/): Werewolf benchmark for LLMs. Their setup inspired our Mayor election and wolf private chat mechanics.
-- The real board games: Les Loups-Garous de Thiercelieux, Secret Hitler (Goat Wolf & Cabbage), Two Rooms and a Boom (Tuesday Knight Games).
+测试使用模拟玩家，无需真实密钥。The tests use simulated players and require no live API credentials.

@@ -5,6 +5,7 @@
 </template>
 
 <script setup>
+import { zh } from '../utils/zh'
 import { computed } from 'vue'
 
 const ROLE_ICONS = {
@@ -60,7 +61,7 @@ const content = computed(() => {
   const e = props.event
   switch (e.type) {
     case 'narrator':
-      return `<span class="narrator-text">${esc(e.message)}</span>`
+      return `<span class="narrator-text">${esc(zh(e.message))}</span>`
 
     case 'game_start': {
       const count = e.players?.length || '?'
@@ -68,150 +69,165 @@ const content = computed(() => {
         const roleList = (e.players || []).map(p => {
           const icon = ROLE_ICONS[p.role] || ''
           const cls = p.party === 'werewolf' ? 'player-evil' : 'player-good'
-          return `<strong class="${cls}">${esc(p.name)}</strong>${icon ? '<span class="role-icon">' + icon + '</span>' : ''}: <span class="${p.party === 'werewolf' ? 'live-fascist' : 'live-liberal'}">${esc(p.role || p.party)}</span>`
+          return `<strong class="${cls}">${esc(p.name)}</strong>${icon ? '<span class="role-icon">' + icon + '</span>' : ''}: <span class="${p.party === 'werewolf' ? 'live-fascist' : 'live-liberal'}">${esc(zh(p.role || p.party))}</span>`
         }).join(', ')
-        return `<span class="narrator-text">New Werewolf game with ${count} players. Roles: ${roleList}</span>`
+        return `<span class="narrator-text">狼人杀 · ${count} 人局，身份如下 ${roleList}</span>`
       }
       if (e.gameType === 'undercover') {
         const roleList = (e.players || []).map(p => {
           const cls = p.party === 'undercover' ? 'player-evil' : 'player-good'
           const wordCls = p.party === 'undercover' ? 'live-fascist' : 'live-liberal'
-          return `<strong class="${cls}">${esc(p.name)}</strong>: <span class="${wordCls}">${esc(p.role)}</span> (<span class="${wordCls}">${esc(p.word || '?')}</span>)`
+          return `<strong class="${cls}">${esc(p.name)}</strong>: <span class="${wordCls}">${esc(zh(p.role))}</span> (<span class="${wordCls}">${esc(p.word || '?')}</span>)`
         }).join(', ')
-        return `<span class="narrator-text">New Undercover game with ${count} players. Roles: ${roleList}. Nobody knows their role.</span>`
+        return `<span class="narrator-text">谁是卧底 · ${count} 人局，身份如下 ${roleList}。玩家各自只知道词语。</span>`
       }
       if (e.gameType === 'two-rooms') {
         const names = (e.players || []).map(p => pname(p.name)).join(', ')
-        return `<span class="narrator-text">Two Rooms and a Boom with ${count} players: ${names}. Blue Team protects the President. Red Team sends the Bomber. 3 rounds of deception and hostage exchanges.</span>`
+        return `<span class="narrator-text">两室一弹 · ${count} 人局，${names}。蓝队保护总统，红队派出爆破手，三轮交换后揭晓胜负。</span>`
       }
       const names = (e.players || []).map(p => pname(p.name)).join(', ')
-      return `<span class="narrator-text">New game of Secret Dictator with ${count} players: ${names}. Roles have been secretly assigned. The fascists know each other and who the Dictator is. The Dictator and Liberals are in the dark. Let the deception begin.</span>`
+      return `<span class="narrator-text">秘密独裁者 · ${count} 人局，${names}。身份已秘密分配。</span>`
     }
 
     case 'game_paused':
-      return `<span class="narrator-text">Game paused.</span>`
+      return `<span class="narrator-text">对局暂停</span>`
 
     case 'game_resumed':
-      return `<span class="narrator-text">Game resumed.</span>`
+      return `<span class="narrator-text">对局继续</span>`
 
     case 'round_start':
-      return `<strong>Round ${e.round}</strong> - President: ${pname(e.president)}`
+      return `<strong>轮次 ${e.round}</strong> - 总统 ${pname(e.president)}`
 
     case 'nomination':
-      return `<span class="live-label">Nominate</span> ${pname(e.president)} picks ${pname(e.chancellor)}`
+      return `<span class="live-label">提名</span> ${pname(e.president)} 提名 ${pname(e.chancellor)}`
 
     case 'thought':
-      return `<span class="live-label live-thought">Thought</span> ${pname(e.player)}: <span class="thought-text">${strip(e.message || e.thought)}</span>`
+      return `<span class="live-label live-thought">私下分析</span> ${pname(e.player)}: <span class="thought-text">${strip(e.message || e.thought)}</span>`
 
     case 'discussion': {
-      const stanceTag = e.stance ? ` <span class="stance-tag stance-${e.stance}">${e.stance}</span>` : ''
-      return `<span class="live-label">Discuss</span> ${pname(e.player)}${stanceTag}: ${strip(e.message)}`
+      const stanceTag = e.stance ? ` <span class="stance-tag stance-${e.stance}">${esc(zh(e.stance))}</span>` : ''
+      return `<span class="live-label">发言</span> ${pname(e.player)}${stanceTag}: ${strip(e.message)}`
     }
 
     case 'vote': {
+      if (e.message) return `<span class="live-label">放逐投票</span> ${pname(e.player)}: ${esc(e.message)}`
       if (e.vote) {
         const cls = e.vote === 'ja' ? 'live-liberal' : 'live-fascist'
-        return `<span class="live-label">Vote</span> ${pname(e.player)}: <span class="${cls}">${e.vote?.toUpperCase()}</span>`
+        return `<span class="live-label">投票</span> ${pname(e.player)}: <span class="${cls}">${esc(zh(e.vote))}</span>`
       }
-      return `<span class="live-label">Vote</span> ${pname(e.player)}: ${pname(e.target) || 'SKIP'}`
+      return `<span class="live-label">投票</span> ${pname(e.player)}: ${pname(e.target) || '弃票'}`
     }
 
     case 'election_result': {
       const cls = e.passed ? 'live-liberal' : 'live-fascist'
-      return `<span class="live-label">Election</span> <span class="${cls}">${e.passed ? 'PASSED' : 'FAILED'}</span> (${e.ja} Ja / ${e.nein} Nein)`
+      return `<span class="live-label">选举</span> <span class="${cls}">${e.passed ? '通过' : '未通过'}</span> (${e.ja} 赞成 / ${e.nein} 反对)`
     }
 
     case 'president_action':
-      return `<span class="live-label">President</span> claims: ${strip(e.claim?.slice(0, 120))}`
+      return `<span class="live-label">总统</span> 声明 ${strip(e.claim?.slice(0, 120))}`
 
     case 'chancellor_action':
-      return `<span class="live-label">Chancellor</span> claims: ${strip(e.claim?.slice(0, 120))}`
+      return `<span class="live-label">总理</span> 声明 ${strip(e.claim?.slice(0, 120))}`
 
     case 'policy_enacted': {
       const cls = e.policy === 'liberal' ? 'live-liberal' : 'live-fascist'
-      return `<span class="live-label">Policy</span> <span class="${cls}">${e.policy?.toUpperCase()}</span> enacted (L:${e.liberal}/5 F:${e.fascist}/6)`
+      return `<span class="live-label">政策</span> <span class="${cls}">${esc(zh(e.policy))}</span> 已执行 (自由派：${e.liberal}/5 法西斯：${e.fascist}/6)`
     }
 
     case 'power':
-      return `<span class="live-label">Power</span> ${esc(e.power)}: ${pname(e.president)} targets ${pname(e.target) || 'n/a'}`
+      return `<span class="live-label">权力</span> ${esc(zh(e.power))}: ${pname(e.president)} 指定 ${pname(e.target) || '无'}`
 
     case 'veto_proposed':
-      return `<span class="live-label live-fascist">Veto</span> ${pname(e.chancellor)} proposes a veto`
+      return `<span class="live-label live-fascist">否决</span> ${pname(e.chancellor)} 提出否决`
 
     case 'veto_accepted':
-      return `<span class="live-label">Veto</span> ${pname(e.president)} accepts the veto. Both cards discarded.`
+      return `<span class="live-label">否决</span> ${pname(e.president)} 同意否决，弃掉两张牌。`
 
     case 'veto_rejected':
-      return `<span class="live-label live-fascist">Veto</span> ${pname(e.president)} rejects the veto. Chancellor must play.`
+      return `<span class="live-label live-fascist">否决</span> ${pname(e.president)} 拒绝否决，总理必须出牌。`
 
     case 'vote_swing': {
       const swings = e.swings || 0
       const details = (e.preVotes || []).map((pv, i) => {
         const post = e.postVotes?.[i]
         const changed = pv.intention !== post?.intention
-        return changed ? `${esc(pv.player)}: ${pv.intention} -> ${post.intention}` : null
+        return changed ? `${esc(pv.player)}: ${esc(zh(pv.intention))} → ${esc(zh(post.intention))}` : null
       }).filter(Boolean).join(', ')
-      return `<span class="live-label">Swing</span> ${swings} vote(s) changed${details ? ': ' + details : ''}`
+      return `<span class="live-label">改票</span> ${swings} 人改票${details ? ': ' + details : ''}`
     }
 
     // Two Rooms events
     case 'room_header':
-      return `<div class="room-header room-header-${e.room?.toLowerCase()}">Room ${esc(e.room)} <span class="room-players">${esc(e.playerNames || e.players)}</span></div>`
+      return `<div class="room-header room-header-${e.room?.toLowerCase()}">房间 ${esc(e.room)} <span class="room-players">${esc(e.playerNames || e.players)}</span></div>`
 
     case 'share':
-      return `<span class="live-label">Share</span> ${pname(e.player)} shows ${e.shareType} to ${pname(e.target)}`
+      return `<span class="live-label">展示</span> ${pname(e.player)} 展示 ${e.shareType === 'card' ? '身份牌' : '阵营颜色'} 给 ${pname(e.target)}`
 
     case 'leader_vote':
-      return `<span class="live-label">Nominate</span> ${pname(e.voter)} votes for ${pname(e.pick)}`
+      return `<span class="live-label">提名</span> ${pname(e.voter)} 投给 ${pname(e.pick)}`
 
     case 'leader_elected':
-      return `<span class="live-label live-liberal">Leader</span> ${pname(e.player)} elected`
+      return `<span class="live-label live-liberal">队长</span> ${pname(e.player)} 当选`
 
     case 'hostage_selected':
-      return `<span class="live-label">Hostage</span> Room A sends: ${(e.roomA||[]).map(n => pname(n)).join(', ')} | Room B sends: ${(e.roomB||[]).map(n => pname(n)).join(', ')}`
+      return `<span class="live-label">人质</span> 甲房派出 ${(e.roomA||[]).map(n => pname(n)).join(', ')} | 乙房派出 ${(e.roomB||[]).map(n => pname(n)).join(', ')}`
 
     case 'exchange':
-      return `<span class="live-label live-fascist">Exchange</span> ${(e.aToB||[]).map(n => pname(n)).join(', ')} moved to B | ${(e.bToA||[]).map(n => pname(n)).join(', ')} moved to A`
+      return `<span class="live-label live-fascist">交换</span> ${(e.aToB||[]).map(n => pname(n)).join(', ')} 前往乙房 | ${(e.bToA||[]).map(n => pname(n)).join(', ')} 前往甲房`
 
     case 'gambler_prediction':
-      return `<span class="live-label">Gambler</span> ${pname(e.player)} predicts: <span class="${e.prediction === 'blue' ? 'live-liberal' : 'live-fascist'}">${e.prediction?.toUpperCase()}</span>`
+      return `<span class="live-label">赌徒</span> ${pname(e.player)} 预测 <span class="${e.prediction === 'blue' ? 'live-liberal' : 'live-fascist'}">${esc(zh(e.prediction))}</span>`
 
     // Werewolf: Mayor election
     case 'mayor_candidacy':
-      return `<span class="live-label">${e.runs ? 'Runs' : 'Declines'}</span> ${pname(e.player)}: ${strip(e.reason)}`
+      return `<span class="live-label">${e.runs ? '参选' : '弃选'}</span> ${pname(e.player)}: ${strip(e.reason)}`
 
     case 'mayor_vote':
-      return `<span class="live-label">Mayor Vote</span> ${pname(e.voter)} votes for ${pname(e.pick)}`
+      if (e.message) return `<span class="live-label">警长投票</span> ${pname(e.voter)}: ${esc(e.message)}`
+      return `<span class="live-label">警长投票</span> ${pname(e.voter)} 投给 ${pname(e.pick)}`
 
     case 'mayor_elected':
-      return `<span class="live-label live-liberal">Mayor</span> ${pname(e.player)} elected Mayor`
+      return `<span class="live-label live-liberal">警长</span> ${pname(e.player)} 当选警长`
 
     case 'mayor_successor':
-      return `<span class="live-label">Successor</span> ${pname(e.to)} named new Mayor by ${pname(e.from)}`
+      if (!e.to) return pname(e.from) + ' 撕毁了警徽'
+      return `<span class="live-label">继任</span> ${pname(e.to)} 接过警徽，原警长 ${pname(e.from)}`
 
     // Werewolf: Wolf chat
     case 'wolf_chat':
-      return `<span class="live-label live-fascist">Wolf Chat</span> ${pname(e.player)}: ${strip(e.message)}`
+      return `<span class="live-label live-fascist">狼队密谈</span> ${pname(e.player)}: ${strip(e.message)}`
 
     // Werewolf events
+    case 'campaign':
+    case 'pk':
+    case 'last_words':
+    case 'muted':
+    case 'election_start':
+    case 'explosion':
+    case 'hunter_shot':
+      return `<span class="live-label">${({campaign:'竞选发言',pk:'加赛发言',last_words:'遗言',muted:'禁言',election_start:'警选',explosion:'自爆',hunter_shot:'开枪'})[e.type]}</span> ${e.player ? pname(e.player) : ''} ${esc(e.message)}`
+    case 'guard_action':
+      return `<span class="live-label">守卫</span> ${e.target ? '守护 '+pname(e.target) : '空守'}`
     case 'night_start':
-      return `<strong>Night ${e.round}</strong>`
+      return `<strong>第 ${e.round} 夜</strong>`
 
     case 'wolf_action':
-      return `<span class="live-label live-fascist">Wolves</span> target ${pname(e.target)}`
+      return `<span class="live-label live-fascist">狼人</span> ${e.target ? '袭击 ' + pname(e.target) : '空刀'}`
 
     case 'seer_action':
-      return `<span class="live-label live-liberal">Seer</span> inspects ${pname(e.target)}: ${e.result === 'werewolf' ? '<span class="live-fascist">WEREWOLF</span>' : '<span class="live-liberal">VILLAGER</span>'}`
+      return `<span class="live-label live-liberal">预言家</span> 查验 ${pname(e.target)}: ${e.result === 'werewolf' ? '<span class="live-fascist">狼人</span>' : '<span class="live-liberal">好人</span>'}`
 
     case 'witch_decision': {
-      const parts = [`<span class="live-label">${ROLE_ICONS.witch} Witch</span>`]
-      if (e.saved) {
-        parts.push(`saves ${pname(e.wolfTarget)}`)
+      const parts = [`<span class="live-label">${ROLE_ICONS.witch} 女巫</span>`]
+      if (!e.wolfTarget) {
+        parts.push(e.known === false ? '解药已用，无法获知刀口' : '无人被袭击')
+      } else if (e.saved) {
+        parts.push(`救下 ${pname(e.wolfTarget)}`)
       } else {
-        parts.push(`lets ${pname(e.wolfTarget)} die`)
+        parts.push(`放弃救治 ${pname(e.wolfTarget)}`)
       }
       if (e.killTarget) {
-        parts.push(`and poisons ${pname(e.killTarget)}`)
+        parts.push(`并毒杀 ${pname(e.killTarget)}`)
       }
       return parts.join(' ')
     }
@@ -221,9 +237,9 @@ const content = computed(() => {
       return null // covered by witch_decision
 
     case 'dawn': {
-      if (!e.deaths?.length) return `<span class="live-label live-liberal">Dawn</span> Everyone survived (Witch saved)`
-      const deathDescs = e.deaths.map(d => pname(d.name)).join(' and ')
-      return `<span class="live-label live-fascist">Dawn</span> ${deathDescs} killed`
+      if (!e.deaths?.length) return `<span class="live-label live-liberal">天亮</span> 平安夜`
+      const deathDescs = e.deaths.map(d => pname(d.name)).join('、')
+      return `<span class="live-label live-fascist">天亮</span> ${deathDescs} 出局`
     }
 
     // Undercover: clue events
@@ -231,24 +247,24 @@ const content = computed(() => {
       return null // narrator covers it
 
     case 'clue':
-      return `<span class="live-label live-clue">Clue</span> ${pname(e.player)}: <strong>${esc(e.clue)}</strong>`
+      return `<span class="live-label live-clue">线索</span> ${pname(e.player)}: <strong>${esc(e.clue)}</strong>`
 
     case 'elimination':
-      return `<span class="live-label live-fascist">Eliminated</span> ${pname(e.player)} (${esc(e.role)}) with ${e.votes} votes`
+      return `<span class="live-label live-fascist">淘汰</span> ${pname(e.player)} (${esc(zh(e.role))}) 获得 ${e.votes} 票`
 
     case 'runoff':
-      return `<span class="live-label live-fascist">Runoff</span> Tie between ${(e.tied||[]).map(n => pname(n)).join(' and ')}`
+      return `<span class="live-label live-fascist">加投</span> 平票 ${(e.tied||[]).map(n => pname(n)).join('、')}`
 
     case 'no_elimination':
-      return `<span class="live-label">Vote</span> Still tied. Nobody eliminated.`
+      return `<span class="live-label">投票</span> 仍平票，无人出局。`
 
     case 'error':
-      return `<div class="live-error">LLM Error: ${esc(e.message)}</div>`
+      return `<div class="live-error">模型错误: ${esc(zh(e.message))}</div>`
 
     case 'game_end': {
       const isGood = e.winner === 'liberal' || e.winner === 'villager' || e.winner === 'civilian'
       const cls = isGood ? 'live-liberal' : 'live-fascist'
-      return `<strong>GAME OVER</strong> - <span class="${cls}">${e.winner?.toUpperCase()}</span> wins! (${esc(e.reason)})`
+      return `<strong>对局结束</strong> - <span class="${cls}">${esc(zh(e.winner))}</span> 获胜！ (${esc(zh(e.reason))})`
     }
 
     default:

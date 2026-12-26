@@ -1,15 +1,15 @@
 <template>
   <div v-if="session" class="session-inspector">
     <div class="session-header">
-      <h3>{{ playerName }} <span class="session-role">({{ playerRole }})</span></h3>
-      <span class="session-meta">{{ session.messageCount }} messages</span>
+      <h3>{{ playerName }} <span class="session-role">({{ zh(playerRole) }})</span></h3>
+      <span class="session-meta">{{ session.messageCount }} 条消息</span>
       <button class="close-btn" @click="$emit('close')">&times;</button>
     </div>
 
     <div class="session-messages" ref="messagesContainer">
       <!-- System prompt -->
       <div class="message system">
-        <div class="message-label">SYSTEM PROMPT</div>
+        <div class="message-label">系统提示词</div>
         <pre class="message-content">{{ session.systemPrompt }}</pre>
       </div>
 
@@ -20,17 +20,18 @@
         class="message"
         :class="msg.role"
       >
-        <div class="message-label">{{ msg.role === 'user' ? 'GAME' : playerName.toUpperCase() }}</div>
+        <div class="message-label">{{ msg.role === 'user' ? '游戏' : playerName.toUpperCase() }}</div>
         <pre class="message-content">{{ msg.content }}</pre>
       </div>
     </div>
   </div>
   <div v-else class="session-inspector empty">
-    <p>Select a player to inspect their session</p>
+    <p>选择玩家查看会话</p>
   </div>
 </template>
 
 <script setup>
+import { zh } from '../utils/zh'
 import { watch, ref, nextTick } from 'vue'
 
 const props = defineProps({

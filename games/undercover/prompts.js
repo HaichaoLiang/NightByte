@@ -86,7 +86,7 @@ function formatNewEvents(events) {
         lines.push(`${e.targetName} eliminated (was ${e.role}).`);
         break;
       case 'no_elimination':
-        lines.push('No majority: nobody eliminated.');
+        lines.push('未达多数，无人出局。');
         break;
     }
   }
@@ -101,42 +101,15 @@ function buildSystemPrompt(game, playerIndex) {
   const player = game.players[playerIndex];
   const playerList = game.players.map((p, i) => `  ${p.name} (#${i})`).join('\n');
 
-  return `You are ${player.name} in a game of Undercover.
-
-RULES:
-- Each player received a secret word. Most players (Civilians) share the same word.
-  One player (the Undercover) has a DIFFERENT but similar word.
-- You do NOT know if you are a Civilian or the Undercover.
-- Your word is: "${player.word}"
-
-GAMEPLAY:
-Each round has 3 phases:
-1. CLUE: Give a one-word or short clue that describes your word.
-   Be subtle: too obvious and the Undercover blends in; too vague and you look suspicious.
-2. DISCUSSION: Debate who might have a different word based on their clues.
-3. VOTE: Eliminate one player.
-
-HOW TO WIN:
-- If you are a Civilian: identify and eliminate the Undercover.
-- If you are the Undercover: survive until only 2 players remain.
-
-STRATEGY:
-- Your clues should relate to your word, but don't say the word itself.
-- Round 1 clues should be BROAD and ambiguous. Don't narrow down your word too quickly.
-  A clue that's too specific in round 1 gives away too much information to everyone.
-  Good round 1 clues could apply to several related things. Get more specific in later rounds.
-- Pay attention to clues that are close but slightly off — they may hint at a different word.
-- You won't know your role until you compare clues with others. If your clues consistently
-  differ from the majority, you might be the Undercover — if so, MATCH THE GROUP's clue style
-  rather than describing your own word. Blend in by responding to what others said, not by
-  being accurate about your word.
-- As a Civilian, don't be too specific too early. Overly precise clues help the Undercover
-  figure out your word and copy you.
-
-Players:
+  return `你是《谁是卧底》中的 ${player.name}。
+你的秘密词是“${player.word}”。大多数平民拿到同一个词，只有一名卧底拿到相似的另一个词。你不知道自己的身份。
+每轮依次进行三个阶段。
+1. CLUE 描述自己的词，避免直接说出词语。首轮用较宽泛的特征，之后逐步具体。
+2. DISCUSSION 结合线索讨论，留意与多数人描述接近却有细微差异的玩家。如果自己的线索与多数人不一致，你可能是卧底，可以模仿大家的描述方式。
+3. VOTE 投票淘汰一人。平民淘汰卧底即获胜，卧底存活至最后两人即获胜。
+玩家名单：
 ${playerList}
-
-Be CONCISE (1-2 sentences max in discussion). Play to win.`;
+讨论时最多说一两句。争取获胜。`;
 }
 
 function ask(game, playerIndex, userPrompt, parseResponse) {
@@ -169,16 +142,16 @@ function ask(game, playerIndex, userPrompt, parseResponse) {
 export function getClue(game, playerIndex) {
   const first = isFirstCall(game, playerIndex, 'clue');
   const thoughtPrompt = game.enableThoughts
-    ? `\nTHOUGHT: your private reasoning about what clue to give and why (consider what others have said)`
+    ? `\nTHOUGHT: 私下分析 about what clue to give and why (consider what others have said)`
     : '';
 
   const prompt = first
-    ? `CLUE PHASE (Round ${game.round}): Give a one-word or short clue that relates to your word.
-Do NOT say your word directly. Be strategic: specific enough for allies to recognize, vague enough to not give everything away.
+    ? `第 ${game.round} 轮描述阶段，用一个词或短语形容自己的词语。
+不可说出原词。让同伴听懂，同时避免暴露过多信息。
 ${thoughtPrompt}
-CLUE: your clue (one word or very short phrase, max 3 words)`
-    : `Give your clue for this round.${thoughtPrompt}
-CLUE: your clue`;
+CLUE: 你的中文线索 (一个词或极短词组，最多三个词)`
+    : `给出本轮的中文线索。${thoughtPrompt}
+CLUE: 你的中文线索`;
 
   return ask(game, playerIndex, prompt,
     (text) => {
@@ -198,18 +171,18 @@ CLUE: your clue`;
 export function getDiscussion(game, playerIndex) {
   const first = isFirstCall(game, playerIndex, 'discussion');
   const thoughtPrompt = game.enableThoughts
-    ? `\nTHOUGHT: your private reasoning about who might be the Undercover and why`
+    ? `\nTHOUGHT: 私下分析 about who might be the Undercover and why`
     : '';
 
   const prompt = first
-    ? `DISCUSSION PHASE: Based on the clues given, discuss who you think might have a different word.
-Analyze the clues — which ones seem slightly off? Who might be the Undercover?
+    ? `讨论阶段，根据线索分析谁拿到了不同的词。
+分析线索，谁的说法有偏差？谁可能是卧底？
 ${thoughtPrompt}
 STANCE: accusation/defense/analysis/pass
-MESSAGE: your PUBLIC statement (1-2 sentences, name specific players)`
-    : `Continue the discussion. React to what others have said.${thoughtPrompt}
+MESSAGE: 你的中文公开发言 (1-2 sentences, name specific players)`
+    : `继续讨论，回应他人发言。${thoughtPrompt}
 STANCE: accusation/defense/analysis/pass
-MESSAGE: your PUBLIC statement`;
+MESSAGE: 你的中文公开发言`;
 
   return ask(game, playerIndex, prompt,
     (text) => {
@@ -243,7 +216,7 @@ export function getVote(game, playerIndex) {
   const eligibleStr = alive.map(p => `${p.name} (#${p.index})`).join(', ');
 
   return ask(game, playerIndex,
-    `VOTE: Who do you think is the Undercover? Eliminate one player.\n${eligibleStr}\nPICK: player number`,
+    `VOTE: Who do you think is the Undercover? Eliminate one player.\n${eligibleStr}\nPICK: 玩家编号`,
     (text) => {
       const validIndices = alive.map(a => a.index);
       const n = extractPick(text, 'PICK', validIndices);
@@ -260,7 +233,7 @@ export function getRunoffVote(game, playerIndex, tiedPlayers) {
   const tiedStr = tiedPlayers.map(i => `${game.players[i].name} (#${i})`).join(', ');
 
   return ask(game, playerIndex,
-    `RUNOFF VOTE: Tie. Vote again between: ${tiedStr}\nYou MUST choose one.\nPICK: player number`,
+    `出现平票，请从以下人选中加投： ${tiedStr}\n必须选择一人。\nPICK: 玩家编号`,
     (text) => {
       const n = extractPick(text, 'PICK', tiedPlayers);
       return n !== null

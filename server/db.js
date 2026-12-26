@@ -22,16 +22,6 @@ export function getDb() {
 }
 
 function initSchema() {
-  // Migrations
-  try { db.exec(`ALTER TABLE games ADD COLUMN model_liberal TEXT`); } catch {}
-  try { db.exec(`ALTER TABLE games ADD COLUMN model_fascist TEXT`); } catch {}
-  // Rename to generic columns (keep old for migration)
-  try { db.exec(`ALTER TABLE games ADD COLUMN model_good TEXT`); } catch {}
-  try { db.exec(`ALTER TABLE games ADD COLUMN model_evil TEXT`); } catch {}
-  // Migrate old data
-  try { db.exec(`UPDATE games SET model_good = model_liberal, model_evil = model_fascist WHERE model_good IS NULL AND model_liberal IS NOT NULL`); } catch {}
-  try { db.exec(`ALTER TABLE games ADD COLUMN game_type TEXT DEFAULT 'secret-dictator'`); } catch {}
-
   // Provider & model configuration
   db.exec(`
     CREATE TABLE IF NOT EXISTS providers (
@@ -54,9 +44,7 @@ function initSchema() {
     );
   `);
 
-  // Seed default providers if empty
-  const providerCount = db.prepare('SELECT COUNT(*) as c FROM providers').get().c;
-  if (providerCount === 0) seedDefaults();
+  db.transaction(seedDefaults)();
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS games (
@@ -93,6 +81,16 @@ function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_games_winner ON games(winner);
   `);
 
+  // Migrations
+  try { db.exec(`ALTER TABLE games ADD COLUMN model_liberal TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE games ADD COLUMN model_fascist TEXT`); } catch {}
+  // Rename to generic columns (keep old for migration)
+  try { db.exec(`ALTER TABLE games ADD COLUMN model_good TEXT`); } catch {}
+  try { db.exec(`ALTER TABLE games ADD COLUMN model_evil TEXT`); } catch {}
+  // Migrate old data
+  try { db.exec(`UPDATE games SET model_good = model_liberal, model_evil = model_fascist WHERE model_good IS NULL AND model_liberal IS NOT NULL`); } catch {}
+  try { db.exec(`ALTER TABLE games ADD COLUMN game_type TEXT DEFAULT 'secret-dictator'`); } catch {}
+
   // Migrations: add cache token columns
   const cols = db.prepare("PRAGMA table_info(games)").all().map(c => c.name);
   if (!cols.includes('tokens_cache_read')) {
@@ -106,41 +104,93 @@ function initSchema() {
   if (!cols.includes('saved')) {
     db.exec(`ALTER TABLE games ADD COLUMN saved INTEGER DEFAULT 0;`);
   }
+  db.transaction(() => {
+    // Legacy Undercover rows fell back to the default model for both sides.
+    const applied = db.prepare('INSERT OR IGNORE INTO catalog_updates (name) VALUES (?)').run('undercover-factions-v1');
+    if (!applied.changes) return;
+    const rows = db.prepare("SELECT id, players FROM games WHERE game_type = 'undercover'").all();
+    const update = db.prepare('UPDATE games SET model_good = ?, model_evil = ? WHERE id = ?');
+    for (const row of rows) {
+      let players;
+      try { players = JSON.parse(row.players); } catch { continue; }
+      if (!Array.isArray(players)) continue;
+      const good = players.find(p => p?.party === 'civilian')?.model;
+      const evil = players.find(p => p?.party === 'undercover')?.model;
+      if (good && evil) update.run(good, evil, row.id);
+    }
+  })();
 }
 
 function seedDefaults() {
+  // Only remove legacy built-in rows once. Custom endpoints may serve older IDs.
+  db.exec('CREATE TABLE IF NOT EXISTS catalog_updates (name TEXT PRIMARY KEY)');
+  const applied = db.prepare('INSERT OR IGNORE INTO catalog_updates (name) VALUES (?)').run('retire-legacy-models-v1');
+  if (applied.changes) {
+    const retired = [
+      'anthropic/claude-opus-4-5',
+      'anthropic/claude-sonnet-4-5',
+      'openai/gpt-5',
+      'openai/gpt-5-mini',
+      'google/gemini-2.5-pro',
+      'google/gemini-2.5-flash',
+      'xai/grok-4-0709',
+      'xai/grok-4-1-fast-non-reasoning',
+      'xai/grok-4.20-beta-0309-non-reasoning',
+      'moonshot/kimi-k2.5',
+      'moonshot/kimi-k2-thinking',
+    ];
+    const remove = db.prepare("DELETE FROM models WHERE id = ? AND id = provider_id || '/' || model_id");
+    for (const id of retired) remove.run(id);
+  }
+
+  const removed = db.prepare('INSERT OR IGNORE INTO catalog_updates (name) VALUES (?)').run('remove-openai-5-2-5-4');
+  if (removed.changes) {
+    db.exec(`DELETE FROM models WHERE provider_id = 'openai'
+      AND id = 'openai/' || model_id AND model_id IN ('gpt-5.2', 'gpt-5.4', 'gpt-5.4-mini')`);
+  }
+
   const providers = [
+    { id: 'deepseek', name: 'DeepSeek' },
+    { id: 'dashscope', name: '通义千问' },
+    { id: 'ark', name: '豆包' },
     { id: 'anthropic', name: 'Anthropic' },
     { id: 'openai', name: 'OpenAI' },
     { id: 'google', name: 'Google' },
     { id: 'xai', name: 'xAI' },
+    { id: 'zhipu', name: '智谱 GLM' },
     { id: 'moonshot', name: 'Moonshot' },
   ];
 
   const models = [
     { provider_id: 'anthropic', model_id: 'claude-opus-4-6', display_name: 'Claude Opus 4.6' },
-    { provider_id: 'anthropic', model_id: 'claude-opus-4-5', display_name: 'Claude Opus 4.5' },
     { provider_id: 'anthropic', model_id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' },
-    { provider_id: 'anthropic', model_id: 'claude-sonnet-4-5', display_name: 'Claude Sonnet 4.5' },
     { provider_id: 'anthropic', model_id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
-    { provider_id: 'openai', model_id: 'gpt-5.4', display_name: 'GPT-5.4' },
-    { provider_id: 'openai', model_id: 'gpt-5.2', display_name: 'GPT-5.2' },
-    { provider_id: 'openai', model_id: 'gpt-5', display_name: 'GPT-5' },
-    { provider_id: 'openai', model_id: 'gpt-5-mini', display_name: 'GPT-5 Mini' },
-    { provider_id: 'google', model_id: 'gemini-2.5-pro', display_name: 'Gemini 2.5 Pro' },
-    { provider_id: 'google', model_id: 'gemini-2.5-flash', display_name: 'Gemini 2.5 Flash' },
-    { provider_id: 'xai', model_id: 'grok-4-0709', display_name: 'Grok 4' },
-    { provider_id: 'xai', model_id: 'grok-4-1-fast-non-reasoning', display_name: 'Grok 4.1 Fast' },
-    { provider_id: 'xai', model_id: 'grok-4.20-beta-0309-non-reasoning', display_name: 'Grok 4.20' },
-    { provider_id: 'moonshot', model_id: 'kimi-k2.5', display_name: 'Kimi K2.5' },
-    { provider_id: 'moonshot', model_id: 'kimi-k2-thinking', display_name: 'Kimi K2 Thinking' },
+    { provider_id: 'google', model_id: 'gemini-3.5-flash-lite', display_name: 'Gemini 3.5 Flash-Lite' },
+    { provider_id: 'xai', model_id: 'grok-4.3', display_name: 'Grok 4.3' },
+    { provider_id: 'xai', model_id: 'grok-4.20-non-reasoning', display_name: 'Grok 4.20' },
+    { provider_id: 'zhipu', model_id: 'glm-5.4', display_name: 'GLM-5.4' },
+    { provider_id: 'zhipu', model_id: 'glm-4.7-flash', display_name: 'GLM-4.7-Flash' },
+    { provider_id: 'moonshot', model_id: 'kimi-k3', display_name: 'Kimi K3' },
   ];
 
   const insertProvider = db.prepare('INSERT OR IGNORE INTO providers (id, name) VALUES (?, ?)');
-  const insertModel = db.prepare('INSERT OR IGNORE INTO models (id, provider_id, model_id, display_name, enabled) VALUES (?, ?, ?, ?, 1)');
+  db.exec('CREATE TABLE IF NOT EXISTS removed_models (id TEXT PRIMARY KEY)');
+  const insertModel = db.prepare(`
+    INSERT OR IGNORE INTO models (id, provider_id, model_id, display_name, enabled)
+    SELECT @id, @provider_id, @model_id, @display_name, 1
+    WHERE NOT EXISTS (SELECT 1 FROM removed_models WHERE id = @id)
+  `);
 
   for (const p of providers) insertProvider.run(p.id, p.name);
-  for (const m of models) insertModel.run(`${m.provider_id}/${m.model_id}`, m.provider_id, m.model_id, m.display_name);
+  for (const m of models) insertModel.run({ ...m, id: m.provider_id + '/' + m.model_id });
+}
+
+export function deleteModel(id) {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare('DELETE FROM models WHERE id = ?').run(id);
+    db.prepare('INSERT OR IGNORE INTO removed_models (id) VALUES (?)').run(id);
+  })();
 }
 
 // --- Provider & Model CRUD ---
@@ -204,7 +254,7 @@ export function saveGame(game) {
             @status, @createdAt, @finishedAt)
     ON CONFLICT(id) DO UPDATE SET
       rounds = @rounds, winner = @winner, win_reason = @winReason,
-      game_type = @gameType,
+      game_type = @gameType, players = @players,
       model_good = @modelGood, model_evil = @modelEvil,
       policies_liberal = @liberal, policies_fascist = @fascist,
       tokens_input = @tokensIn, tokens_output = @tokensOut, api_calls = @apiCalls,
@@ -214,8 +264,8 @@ export function saveGame(game) {
   `);
 
   // Derive faction models from player data
-  const libPlayer = game.players.find(p => p.party === 'liberal' || p.party === 'villager' || p.team === 'blue');
-  const fasPlayer = game.players.find(p => p.party === 'fascist' || p.party === 'werewolf' || p.team === 'red');
+  const libPlayer = game.players.find(p => GOOD_WINNERS.includes(p.party) || p.team === 'blue');
+  const fasPlayer = game.players.find(p => EVIL_WINNERS.includes(p.party) || p.team === 'red');
 
   upsert.run({
     id: game.id,
@@ -293,98 +343,118 @@ export function getGameLogs(id) {
 }
 
 // Winner labels per game type
-const GOOD_WINNERS = ['liberal', 'villager', 'blue'];
-const EVIL_WINNERS = ['fascist', 'werewolf', 'red'];
+const GOOD_WINNERS = ['liberal', 'villager', 'blue', 'civilian'];
+const EVIL_WINNERS = ['fascist', 'werewolf', 'red', 'undercover'];
+
+export function filterModels(conditions, params, excludeModels) {
+  for (const model of excludeModels) {
+    conditions.push(`model_good != ? AND model_evil != ? AND NOT EXISTS (
+      SELECT 1 FROM json_each(games.players) WHERE json_extract(value, '$.model') = ?
+    )`);
+    params.push(model, model, model);
+  }
+}
 
 export function getStats(gameType, { savedOnly = false, excludeModels = [] } = {}) {
   const db = getDb();
   const conditions = ['status = \'finished\''];
-  if (gameType) conditions.push(`game_type = '${gameType}'`);
-  if (savedOnly) conditions.push('saved = 1');
-  for (const m of excludeModels) {
-    conditions.push(`model_good != '${m.replace(/'/g, "''")}'`);
-    conditions.push(`model_evil != '${m.replace(/'/g, "''")}'`);
+  const params = [];
+  if (gameType) {
+    conditions.push('game_type = ?');
+    params.push(gameType);
   }
+  if (savedOnly) conditions.push('saved = 1');
+  filterModels(conditions, params, excludeModels);
   const where = conditions.join(' AND ');
 
   const totals = db.prepare(`
     SELECT
       COUNT(*) as total,
-      SUM(CASE WHEN winner IN ('liberal','villager','blue') THEN 1 ELSE 0 END) as good_wins,
-      SUM(CASE WHEN winner IN ('fascist','werewolf','red') THEN 1 ELSE 0 END) as evil_wins,
       AVG(rounds) as avg_rounds
     FROM games WHERE ${where}
-  `).get();
+  `).get(...params);
 
   const byReason = db.prepare(`
     SELECT win_reason, COUNT(*) as count
     FROM games WHERE ${where}
     GROUP BY win_reason
-  `).all();
+  `).all(...params);
 
   const byModelRaw = db.prepare(`
-    SELECT model_good, model_evil, winner, COUNT(*) as count
+    SELECT model_good, model_evil, winner, CASE WHEN game_type = 'werewolf' THEN players END AS roster, COUNT(*) as count
     FROM games WHERE ${where}
-    GROUP BY model_good, model_evil, winner
-  `).all();
+    GROUP BY model_good, model_evil, winner, roster
+  `).all(...params);
 
-  const modelMap = {};
+  // Use the same faction mapping for the overview, model rows and matchups.
+  totals.good_wins = 0;
+  totals.evil_wins = 0;
+  const modelMap = Object.create(null);
+  const matchups = new Map();
   for (const row of byModelRaw) {
     const mGood = row.model_good || row.model_evil || 'unknown';
     const mEvil = row.model_evil || row.model_good || 'unknown';
     const goodWon = GOOD_WINNERS.includes(row.winner);
     const evilWon = EVIL_WINNERS.includes(row.winner);
+    if (goodWon) totals.good_wins += row.count;
+    if (evilWon) totals.evil_wins += row.count;
 
-    if (!modelMap[mGood]) modelMap[mGood] = { model: mGood, played: 0, wins: 0, asGood: 0, goodWins: 0, asEvil: 0, evilWins: 0 };
-    if (!modelMap[mEvil]) modelMap[mEvil] = { model: mEvil, played: 0, wins: 0, asGood: 0, goodWins: 0, asEvil: 0, evilWins: 0 };
-
-    modelMap[mGood].played += row.count;
-    modelMap[mGood].asGood += row.count;
-    if (goodWon) { modelMap[mGood].wins += row.count; modelMap[mGood].goodWins += row.count; }
-
-    if (mEvil !== mGood) {
-      modelMap[mEvil].played += row.count;
+    const players = row.roster ? JSON.parse(row.roster) : [];
+    const side = (party, fallback) => {
+      const ids = players.filter(p => p.party === party && p.model).map(p => p.model);
+      return new Set(ids.length ? ids : [fallback]);
+    };
+    const good = side('villager', mGood);
+    const evil = side('werewolf', mEvil);
+    // Repeated seats on one side count once. A model playing both sides
+    // has no single outcome against its opponents in this game.
+    if (goodWon || evilWon) {
+      for (const ally of good) {
+        if (evil.has(ally)) continue;
+        for (const opponent of evil) {
+          if (good.has(opponent)) continue;
+          const [modelA, modelB] = [ally, opponent].sort();
+          const key = JSON.stringify([modelA, modelB]);
+          if (!matchups.has(key)) {
+            matchups.set(key, {
+              modelA, modelB, total: 0,
+              aGoodWins: 0, aGoodLosses: 0, aEvilWins: 0, aEvilLosses: 0,
+            });
+          }
+          const pair = matchups.get(key);
+          pair.total += row.count;
+          if (modelA === ally) {
+            if (goodWon) pair.aGoodWins += row.count;
+            else pair.aGoodLosses += row.count;
+          } else {
+            if (evilWon) pair.aEvilWins += row.count;
+            else pair.aEvilLosses += row.count;
+          }
+        }
+      }
     }
-    modelMap[mEvil].asEvil += row.count;
-    if (evilWon) { modelMap[mEvil].wins += row.count; modelMap[mEvil].evilWins += row.count; }
+    for (const model of new Set([...good, ...evil])) {
+      const entry = modelMap[model] ??= { model, played: 0, wins: 0, asGood: 0, goodWins: 0, asEvil: 0, evilWins: 0 };
+      entry.played += row.count;
+      if (good.has(model)) {
+        entry.asGood += row.count;
+        if (goodWon) entry.goodWins += row.count;
+      }
+      if (evil.has(model)) {
+        entry.asEvil += row.count;
+        if (evilWon) entry.evilWins += row.count;
+      }
+      if ((goodWon && good.has(model)) || (evilWon && evil.has(model))) entry.wins += row.count;
+    }
   }
   const byModel = Object.values(modelMap).sort((a, b) => b.played - a.played);
 
-  // Head-to-head matrix: for each pair of models, wins split by role
-  // Each entry tracks: when modelA was good vs modelB evil, and vice versa
-  const h2hMap = {};
-  for (const row of byModelRaw) {
-    const mGood = row.model_good || 'unknown';
-    const mEvil = row.model_evil || 'unknown';
-    if (mGood === mEvil) continue;
-    const goodWon = GOOD_WINNERS.includes(row.winner);
-    const [a, b] = [mGood, mEvil].sort();
-    const key = `${a}|||${b}`;
-    if (!h2hMap[key]) h2hMap[key] = {
-      modelA: a, modelB: b, total: 0,
-      // When A is good, B is evil
-      aGoodWins: 0, aGoodLosses: 0,
-      // When A is evil, B is good
-      aEvilWins: 0, aEvilLosses: 0,
-    };
-    const h = h2hMap[key];
-    h.total += row.count;
-    if (mGood === a) {
-      // A was good side, B was evil
-      if (goodWon) h.aGoodWins += row.count;
-      else h.aGoodLosses += row.count;
-    } else {
-      // A was evil side, B was good
-      if (goodWon) h.aEvilLosses += row.count;
-      else h.aEvilWins += row.count;
-    }
-  }
-  const headToHead = Object.values(h2hMap);
+  const headToHead = [...matchups.values()];
 
   // Game type list for tabs
   const gameTypes = db.prepare(`
     SELECT DISTINCT game_type FROM games WHERE ${where}
-  `).all().map(r => r.game_type);
+  `).all(...params).map(r => r.game_type);
 
   return { totals, byReason, byModel, headToHead, gameTypes };
 }
@@ -423,4 +493,8 @@ export function deleteUnfinishedGames() {
   }
   const result = db.prepare("DELETE FROM games WHERE status != 'finished'").run();
   return result.changes;
+}
+
+export function providerForModel(id) {
+  return getDb().prepare('SELECT provider_id FROM models WHERE model_id = ?').get(id)?.provider_id;
 }

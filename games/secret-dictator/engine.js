@@ -75,9 +75,9 @@ export function createGame(playerNames, options = {}) {
 
   // Per-faction models: dictator always uses fascist model (same team)
   const models = {
-    liberal: options.modelLiberal || options.model || 'claude-sonnet-4-5',
-    fascist: options.modelFascist || options.model || 'claude-sonnet-4-5',
-    dictator:  options.modelFascist || options.model || 'claude-sonnet-4-5',
+    liberal: options.modelLiberal || options.model || 'claude-sonnet-4-6',
+    fascist: options.modelFascist || options.model || 'claude-sonnet-4-6',
+    dictator:  options.modelFascist || options.model || 'claude-sonnet-4-6',
   };
 
   const players = playerNames.map((name, i) => ({
@@ -119,7 +119,7 @@ export function createGame(playerNames, options = {}) {
     winReason: null,
     round: 1,
     log: [],
-    model: options.model || 'claude-sonnet-4-5', // global/display model
+    model: options.model || 'claude-sonnet-4-6', // global/display model
     models,  // per-faction models
     terms,
     enableThoughts: options.enableThoughts || false,

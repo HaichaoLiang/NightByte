@@ -33,6 +33,24 @@ export function useGameSSE() {
   let eventSource = null
   let aborted = false
 
+  function updateWolfRoster(event) {
+    const out = new Set()
+    if (event.type === 'dawn') {
+      for (const death of event.deaths || []) out.add(death.name)
+    }
+    if (['elimination', 'explosion'].includes(event.type)) out.add(event.player)
+    if (event.type === 'hunter_shot' && event.target) out.add(event.target)
+    const game = state.value
+    if (!out.size && event.type !== 'game_start') return
+    for (const player of game.players) {
+      if (out.has(player.name)) player.alive = false
+    }
+    const alive = game.players.filter(p => p.alive)
+    game.aliveTotal = alive.length
+    game.aliveWolves = alive.filter(p => p.party === 'werewolf').length
+    game.aliveVillagers = alive.length - game.aliveWolves
+  }
+
   function updateStateFromEvent(event) {
     if (event.round) state.value.round = event.round
     if (event.liberal !== undefined) state.value.liberalPolicies = event.liberal
@@ -56,7 +74,8 @@ export function useGameSSE() {
     if (event.tokensTotalSent !== undefined) state.value.tokensTotalSent = event.tokensTotalSent
     else if (event.tokensInput !== undefined) state.value.tokensTotalSent = (event.tokensInput || 0) + (event.tokensCacheRead || 0) + (event.tokensCacheWrite || 0)
     if (event.apiCalls !== undefined) state.value.apiCalls = event.apiCalls
-    if (event.players && Array.isArray(event.players)) state.value.players = event.players
+    if (Array.isArray(event.players)) state.value.players = event.players.map(p => ({ ...p }))
+    if (state.value.gameType === 'werewolf') updateWolfRoster(event)
   }
 
   // Start a new game: POST to create, then connect to stream

@@ -8,7 +8,7 @@
  * K-factor = 32, base = 1500
  */
 
-import { getDb } from './db.js';
+import { getDb, filterModels } from './db.js';
 
 const K = 32;
 const BASE = 1500;
@@ -37,12 +37,9 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [] } = 
   const conditions = ["status = 'finished'"];
   if (gameTypeFilter) conditions.push('game_type = ?');
   if (savedOnly) conditions.push('saved = 1');
-  for (const m of excludeModels) {
-    conditions.push(`model_good != '${m.replace(/'/g, "''")}'`);
-    conditions.push(`model_evil != '${m.replace(/'/g, "''")}'`);
-  }
-  const where = 'WHERE ' + conditions.join(' AND ');
   const params = gameTypeFilter ? [gameTypeFilter] : [];
+  filterModels(conditions, params, excludeModels);
+  const where = 'WHERE ' + conditions.join(' AND ');
 
   const games = db.prepare(`
     SELECT id, players, winner, game_type, created_at
@@ -143,13 +140,11 @@ export function getEloRankings({ savedOnly = false, excludeModels = [] } = {}) {
 
   const conditions = ["status = 'finished'"];
   if (savedOnly) conditions.push('saved = 1');
-  for (const m of excludeModels) {
-    conditions.push(`model_good != '${m.replace(/'/g, "''")}'`);
-    conditions.push(`model_evil != '${m.replace(/'/g, "''")}'`);
-  }
+  const params = [];
+  filterModels(conditions, params, excludeModels);
   const where = conditions.join(' AND ');
   const gameTypes = db.prepare(`SELECT DISTINCT game_type FROM games WHERE ${where}`)
-    .all().map(r => r.game_type);
+    .all(...params).map(r => r.game_type);
 
   // Overall ratings (all games)
   const all = computeElo(null, { savedOnly, excludeModels });

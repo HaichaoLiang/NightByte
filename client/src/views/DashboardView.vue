@@ -1,21 +1,21 @@
 <template>
   <div class="dashboard">
     <div class="page-header">
-      <h1>Games</h1>
+      <h1>对局</h1>
       <div class="header-actions" v-if="!isStatic">
         <button
           v-if="unfinishedCount > 0"
           class="btn-danger btn-small"
           @click="cleanupUnfinished"
-        >Clean up {{ unfinishedCount }} unfinished</button>
-        <router-link to="/new" class="btn-primary">New Game</router-link>
+        >清理 {{ unfinishedCount }} 未完成对局</button>
+        <router-link to="/new" class="btn-primary">新建对局</router-link>
       </div>
     </div>
 
-    <div v-if="loading" class="loading">Loading games...</div>
+    <div v-if="loading" class="loading">正在加载对局…</div>
     <div v-else-if="!games.length" class="empty-state">
-      <p>No games yet.</p>
-      <router-link to="/new" class="btn-primary">Start your first game</router-link>
+      <p>暂无对局。</p>
+      <router-link to="/new" class="btn-primary">开始第一局</router-link>
     </div>
     <template v-else>
       <!-- Filters -->
@@ -31,7 +31,7 @@
 
           <div class="model-filter-wrap" @click.stop>
             <button class="filter-btn model-filter-btn" :class="{ active: selectedGoodModels.size > 0 }" @click="goodFilterOpen = !goodFilterOpen; evilFilterOpen = false">
-              Good{{ selectedGoodModels.size > 0 ? ` (${selectedGoodModels.size})` : '' }}
+              正方{{ selectedGoodModels.size > 0 ? ` (${selectedGoodModels.size})` : '' }}
             </button>
             <div v-if="goodFilterOpen" class="model-filter-popover">
               <label v-for="m in availableGoodModels" :key="m" class="model-filter-item" @click.prevent="toggleGoodModel(m)">
@@ -43,7 +43,7 @@
 
           <div class="model-filter-wrap" @click.stop>
             <button class="filter-btn model-filter-btn" :class="{ active: selectedEvilModels.size > 0 }" @click="evilFilterOpen = !evilFilterOpen; goodFilterOpen = false">
-              Evil{{ selectedEvilModels.size > 0 ? ` (${selectedEvilModels.size})` : '' }}
+              反方{{ selectedEvilModels.size > 0 ? ` (${selectedEvilModels.size})` : '' }}
             </button>
             <div v-if="evilFilterOpen" class="model-filter-popover">
               <label v-for="m in availableEvilModels" :key="m" class="model-filter-item" @click.prevent="toggleEvilModel(m)">
@@ -59,13 +59,13 @@
             v-if="hasActiveFilters"
             class="filter-btn clear-btn"
             @click="clearAllFilters"
-          >Clear filters</button>
-          <span class="filter-info">{{ modelFilteredGames.length }} games</span>
+          >清空筛选</button>
+          <span class="filter-info">{{ modelFilteredGames.length }} 局</span>
           <button
             v-if="!isStatic && unsavedFilteredCount > 0"
             class="btn-small btn-star-all"
             @click="starAllFiltered"
-          >★ Star all ({{ unsavedFilteredCount }})</button>
+          >★ 全部收藏 ({{ unsavedFilteredCount }})</button>
         </div>
       </div>
 
@@ -78,21 +78,21 @@
           @click="p !== '...' && goToPage(p)"
         >{{ p }}</button>
         <button class="page-btn" :disabled="currentPage >= totalPages" @click="goToPage(currentPage + 1)">&gt;</button>
-        <span class="page-info">{{ modelFilteredGames.length }} games</span>
+        <span class="page-info">{{ modelFilteredGames.length }} 局</span>
       </div>
 
       <div class="table-scroll">
       <table class="games-table">
         <thead>
           <tr>
-            <th>Type</th>
-            <th class="right">Good</th>
+            <th>类型</th>
+            <th class="right">正方</th>
             <th></th>
-            <th>Evil</th>
-            <th>Players</th>
-            <th>Rounds</th>
-            <th>Tokens</th>
-            <th>Date</th>
+            <th>反方</th>
+            <th>玩家</th>
+            <th>轮数</th>
+            <th>胜方</th>
+            <th>日期</th><th>观战</th>
             <th v-if="!isStatic"></th>
           </tr>
         </thead>
@@ -105,31 +105,32 @@
           >
             <td class="type-cell">
               {{ gameTypeLabel(g.game_type) }}
-              <span v-if="g.status === 'error'" class="error-badge">ERROR</span>
+              <span v-if="g.status === 'error'" class="error-badge">错误</span>
             </td>
             <td class="matchup-good-cell">
               <span :class="factionClass(g, 'good')">{{ factionModel(g, 'good') }}</span>
             </td>
-            <td class="matchup-vs-cell">vs</td>
+            <td class="matchup-vs-cell">对阵</td>
             <td class="matchup-evil-cell">
               <span :class="factionClass(g, 'evil')">{{ factionModel(g, 'evil') }}</span>
             </td>
             <td class="center">{{ g.player_count || g.players?.length || '?' }}</td>
             <td class="center">{{ g.rounds || '?' }}</td>
-            <td class="tokens-cell">{{ g.tokens_input ? formatTokens(g.tokens_input + g.tokens_output) : '-' }}</td>
+            <td><strong :class="g.winner && g.winner !== 'draw' ? (isWinnerGood(g) ? 'good-win' : 'evil-win') : ''">{{ g.winner ? zh(g.winner) : zh(g.status) }}</strong></td>
             <td class="date-cell">{{ formatDate(g.created_at) }}</td>
+            <td><router-link :to="'/game/'+g.id" class="watch-link" @click.stop>{{ g.status==='running' ? '直播' : g.status==='error' ? '记录' : '回放' }} ▶</router-link></td>
             <td v-if="!isStatic" class="action-cell">
               <button
                 v-if="g.status === 'finished'"
                 class="btn-save-small"
                 :class="{ saved: g.saved }"
                 @click.stop="toggleSave(g)"
-                :title="g.saved ? 'Remove from showcase' : 'Save for showcase'"
+                :title="g.saved ? '取消收藏' : '收藏对局'"
               >{{ g.saved ? '★' : '☆' }}</button>
               <button
                 class="btn-delete-small"
                 @click.stop="deleteGame(g)"
-                title="Delete game"
+                title="删除对局"
               >🗑</button>
             </td>
           </tr>
@@ -152,9 +153,10 @@
 </template>
 
 <script setup>
+import { zh } from '../utils/zh'
 import { ref, computed, onMounted, watch } from 'vue'
 import { fetchGames, isStatic } from '../composables/useApi'
-import { formatDate, formatTokens, shortModel } from '../utils/format'
+import { formatDate, shortModel } from '../utils/format'
 
 const STORAGE_KEY = 'arenai-dashboard-filters'
 
@@ -214,33 +216,33 @@ if (typeof document !== 'undefined') {
 }
 
 const FACTION_LABELS = {
-  'secret-dictator': { good: 'Liberal', evil: 'Fascist' },
-  'werewolf': { good: 'Villager', evil: 'Werewolf' },
-  'two-rooms': { good: 'Blue', evil: 'Red' },
-  'undercover': { good: 'Civilian', evil: 'Undercover' },
+  'secret-dictator': { good: '自由派', evil: '法西斯' },
+  'werewolf': { good: '村民', evil: '狼人' },
+  'two-rooms': { good: '蓝方', evil: '红方' },
+  'undercover': { good: '平民', evil: '卧底' },
 }
 
 const WINNER_LABELS = {
-  liberal: 'Liberal Win',
-  fascist: 'Fascist Win',
-  villager: 'Villager Win',
-  werewolf: 'Werewolf Win',
-  blue: 'Blue Team Win',
-  red: 'Red Team Win',
-  civilian: 'Civilian Win',
-  undercover: 'Undercover Win',
-  draw: 'Draw',
+  liberal: '自由派获胜',
+  fascist: '法西斯获胜',
+  villager: '村民获胜',
+  werewolf: '狼人获胜',
+  blue: '蓝队获胜',
+  red: '红队获胜',
+  civilian: '平民获胜',
+  undercover: '卧底获胜',
+  draw: '平局',
 }
 
 const GAME_TYPE_LABELS = {
-  'secret-dictator': 'Secret Dictator',
-  'werewolf': 'Werewolf',
-  'two-rooms': 'Two Rooms',
-  'undercover': 'Undercover',
+  'secret-dictator': '秘密独裁者',
+  'werewolf': '狼人杀',
+  'two-rooms': '两室一弹',
+  'undercover': '谁是卧底',
 }
 
 function gameTypeLabel(type) {
-  return GAME_TYPE_LABELS[type] || type || 'Secret Dictator'
+  return GAME_TYPE_LABELS[type] || type || '秘密独裁者'
 }
 
 function getModels(g) {
@@ -248,17 +250,12 @@ function getModels(g) {
   const goodParties = ['liberal', 'villager', 'blue', 'civilian']
   const evilParties = ['fascist', 'werewolf', 'red', 'undercover']
 
-  let goodModel = null
-  let evilModel = null
-
-  for (const p of players) {
-    if (goodParties.includes(p.party || p.team) && !goodModel) goodModel = p.model
-    if (evilParties.includes(p.party || p.team) && !evilModel) evilModel = p.model
+  const side = (parties, fallback) => {
+    const ids = players.filter(p => parties.includes(p.party || p.team) && p.model).map(p => p.model)
+    return [...new Set(ids.length ? ids : [fallback].filter(Boolean))]
   }
-
-  if (!goodModel) goodModel = g.model_good || g.model_liberal || g.model
-  if (!evilModel) evilModel = g.model_evil || g.model_fascist || g.model
-
+  const goodModel = side(goodParties, g.model_good || g.model_liberal || g.model)
+  const evilModel = side(evilParties, g.model_evil || g.model_fascist || g.model)
   return { goodModel, evilModel }
 }
 
@@ -274,7 +271,7 @@ function factionClass(g, side) {
 
 function factionModel(g, side) {
   const { goodModel, evilModel } = getModels(g)
-  return shortModel(side === 'good' ? goodModel : evilModel)
+  return (side === 'good' ? goodModel : evilModel).map(id => shortModel(id)).join('、')
 }
 
 // --- Filters ---
@@ -285,7 +282,7 @@ const gameTypeFilters = computed(() => {
     const t = g.game_type || 'secret-dictator'
     counts[t] = (counts[t] || 0) + 1
   }
-  const filters = [{ value: 'all', label: 'All', count: counts.all }]
+  const filters = [{ value: 'all', label: '全部', count: counts.all }]
   for (const [type, label] of Object.entries(GAME_TYPE_LABELS)) {
     if (counts[type]) filters.push({ value: type, label, count: counts[type] })
   }
@@ -302,7 +299,7 @@ const availableGoodModels = computed(() => {
   const models = new Set()
   for (const g of typeFilteredGames.value) {
     const { goodModel } = getModels(g)
-    if (goodModel) models.add(goodModel)
+    for (const id of goodModel) models.add(id)
   }
   return [...models].sort()
 })
@@ -311,7 +308,7 @@ const availableEvilModels = computed(() => {
   const models = new Set()
   for (const g of typeFilteredGames.value) {
     const { evilModel } = getModels(g)
-    if (evilModel) models.add(evilModel)
+    for (const id of evilModel) models.add(id)
   }
   return [...models].sort()
 })
@@ -321,13 +318,13 @@ const modelFilteredGames = computed(() => {
   if (selectedGoodModels.value.size > 0) {
     games = games.filter(g => {
       const { goodModel } = getModels(g)
-      return selectedGoodModels.value.has(goodModel)
+      return goodModel.some(id => selectedGoodModels.value.has(id))
     })
   }
   if (selectedEvilModels.value.size > 0) {
     games = games.filter(g => {
       const { evilModel } = getModels(g)
-      return selectedEvilModels.value.has(evilModel)
+      return evilModel.some(id => selectedEvilModels.value.has(id))
     })
   }
   return games
@@ -411,12 +408,12 @@ async function starAllFiltered() {
 }
 
 async function deleteGame(g) {
-  if (!confirm(`Delete game ${g.id.slice(0, 8)}...?`)) return
+  if (!confirm(`确认删除对局 ${g.id.slice(0, 8)} 吗？`)) return
   try {
     const res = await fetch(`/api/games/${g.id}`, { method: 'DELETE' })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      alert(err.error || 'Failed to delete')
+      alert(err.error || '删除失败')
       return
     }
     allGames.value = allGames.value.filter(x => x.id !== g.id)
@@ -427,12 +424,12 @@ async function deleteGame(g) {
 
 async function cleanupUnfinished() {
   const count = unfinishedCount.value
-  if (!confirm(`Delete ${count} unfinished game(s)?`)) return
+  if (!confirm(`确认删除 ${count} 局未完成的对局吗？`)) return
   try {
     const res = await fetch('/api/games?status=unfinished', { method: 'DELETE' })
     if (!res.ok) {
       const err = await res.json().catch(() => ({}))
-      alert(err.error || 'Failed to clean up')
+      alert(err.error || '清理失败')
       return
     }
     allGames.value = allGames.value.filter(g => g.status === 'finished')

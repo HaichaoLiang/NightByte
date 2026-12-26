@@ -16,7 +16,7 @@
         <div v-else class="room-section">
           <div class="room-columns">
             <div class="room-col room-col-a">
-              <div class="room-label">Room A</div>
+              <div class="room-label">甲房</div>
               <LiveEvent
                 v-for="(event, i) in group.roomA"
                 :key="`a-${gi}-${i}`"
@@ -25,7 +25,7 @@
               />
             </div>
             <div class="room-col room-col-b">
-              <div class="room-label">Room B</div>
+              <div class="room-label">乙房</div>
               <LiveEvent
                 v-for="(event, i) in group.roomB"
                 :key="`b-${gi}-${i}`"
@@ -50,7 +50,7 @@
     </template>
 
     <div v-if="!events.length && running" class="live-waiting">
-      Waiting for first event...
+      等待开局…
     </div>
   </div>
 </template>

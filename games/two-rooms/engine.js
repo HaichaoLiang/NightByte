@@ -10,7 +10,7 @@ import { randomUUID } from 'crypto';
 
 export function createGame(names, options = {}) {
   const count = names.length;
-  const model = options.model || 'claude-sonnet-4-5';
+  const model = options.model || 'claude-sonnet-4-6';
   options.modelBlue = options.modelGood || options.modelBlue;
   options.modelRed = options.modelEvil || options.modelRed;
 

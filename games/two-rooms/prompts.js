@@ -20,7 +20,7 @@ function stripMd(text) {
 }
 
 /**
- * Extract a player number from a labeled line (e.g. "PICK: 3").
+ * Extract a 玩家编号 from a labeled line (e.g. "PICK: 3").
  * Falls back to last valid number in the full text if no label found.
  */
 function extractPick(text, label, validIndices) {
@@ -125,9 +125,9 @@ function formatNewEvents(events, playerIndex) {
         if (e.to === playerIndex) {
           // You received verified info
           const shareInfo = e.shareType === 'card'
-            ? `showed you their card: ${e.fromTeam?.toUpperCase()} team (${e.fromLabel})`
-            : `showed you their color: ${e.fromTeam?.toUpperCase()} team`;
-          lines.push(`[VERIFIED] ${e.fromName} ${shareInfo}. This is guaranteed true.`);
+            ? `向你展示了身份牌： ${e.fromTeam?.toUpperCase()} team (${e.fromLabel})`
+            : `向你展示了颜色： ${e.fromTeam?.toUpperCase()} team`;
+          lines.push(`[VERIFIED] ${e.fromName} ${shareInfo}. 信息经系统核实。`);
         } else {
           // You saw someone else share (but don't know content)
           lines.push(`${e.fromName} privately shared ${e.shareType === 'card' ? 'their card' : 'their color'} with ${e.toName}.`);
@@ -137,7 +137,7 @@ function formatNewEvents(events, playerIndex) {
         lines.push(`${e.voter} votes for ${e.pick} as leader.`);
         break;
       case 'leader_elected':
-        lines.push(`${e.playerName || e.player} elected leader of Room ${e.room}.`);
+        lines.push(`${e.playerName || e.player} 当选房间队长，房间 ${e.room}.`);
         break;
       case 'hostage_selected':
         lines.push(`Room ${e.room} sends hostage(s): ${e.hostages.join(', ')}.`);
@@ -168,57 +168,45 @@ function buildSystemPrompt(game, playerIndex) {
 
   const numPlayers = game.players.length;
   const roomSize = Math.ceil(numPlayers / 2);
-  const teamContext = `GAME SETUP:
-There are ${numPlayers} players split into two teams: BLUE and RED.
-Players are randomly assigned to two rooms (Room A and Room B, ~${roomSize} players each).
-Each player has a secret card showing their team color and role. Nobody else can see your card.
-
-TEAMS AND ROLES:
-- BLUE TEAM: one member is the PRESIDENT, the rest are Blue Agents.
-- RED TEAM: one member is the BOMBER, the rest are Red Agents.
-- At the start, you only know your own card. You can learn about others through discussion or card sharing.
-
-WIN CONDITIONS:
-- BLUE WINS if the President and the Bomber are in DIFFERENT rooms after the final hostage exchange.
-- RED WINS if the Bomber ends up in the SAME room as the President after the final hostage exchange.
-
-HOW A ROUND WORKS (${game.maxRounds} rounds total):
-1. DISCUSSION: Talk with players in your room. Anyone can claim anything verbally, but verbal claims can be lies.
-2. CARD SHARING: You may reveal your card to ONE player in your room. You choose to show either your COLOR (blue/red only) or your full CARD (color + role). This is verified by the game and cannot be faked. This is the only reliable way to confirm someone's identity.
-3. LEADER ELECTION: Your room votes to elect a leader for the round.
-4. HOSTAGE EXCHANGE: Each room's leader picks one player to send to the other room. The two chosen players swap rooms.
-
-IMPORTANT: Only the FINAL room assignment matters. After round ${game.maxRounds}'s hostage exchange, rooms are checked to determine the winner. Earlier rounds are just preparation: gather information, build alliances, and position players. The critical move is the LAST exchange.`;
+  const teamContext = `开局共有 ${numPlayers} 名玩家，随机分到甲乙两室，每室约 ${roomSize} 人。身份牌只对自己可见。
+蓝队（BLUE）有一名总统和多名蓝队特工，红队（RED）有一名爆破手和多名红队特工。
+最后一次交换人质后，总统和爆破手同房则红队获胜，分房则蓝队获胜。
+共 ${game.maxRounds} 轮，每轮依次进行：
+1. 同房讨论，可以谎报身份。
+2. 私下向同房一人展示阵营颜色或完整卡牌。展示经过系统验证，不能造假，口头声明则无法验证。
+3. 每个房间投票选出队长。
+4. 两位队长各挑选一人为人质，两名人质交换房间。
+只有最后一次交换后的房间分配决定胜负。前几轮可用于收集信息、建立同盟和安排位置。`;
 
   let roleInfo = '';
   switch (player.role) {
     case 'president':
-      roleInfo = `You are the PRESIDENT, the key member of the Blue Team. If the Bomber ends up in your room after the final exchange, your team loses. Stay hidden or reveal strategically to trusted allies. Your Blue teammates should protect you by keeping Red players (especially the Bomber) away from your room.`;
+      roleInfo = `你是蓝队总统，请保护自己，避免在最终交换后与爆破手同处一室。可选择隐藏身份或向信任的人表明身份。`;
       break;
     case 'bomber':
-      roleInfo = `You are the BOMBER, the key member of the Red Team. Your goal is to end up in the same room as the President after the final exchange. Find where the President is. Get yourself sent to their room, or manipulate others into sending the President to yours. Your Red teammates should help you reach the President.`;
+      roleInfo = `你是红队爆破手，设法找到总统，最终与总统同房。可以争取被派到对方房间，也可以让别人把总统送过来。`;
       break;
     case 'gambler':
-      roleInfo = `You are the GAMBLER (Grey Team). You win by correctly predicting which team wins (Blue or Red). Gather info from both sides. At the end, you must announce your prediction.`;
+      roleInfo = `你是灰队赌徒，最终猜中获胜队伍即获胜。向双方收集信息，在结算前宣布预测。`;
       break;
     default:
       if (player.team === 'blue') {
-        roleInfo = `You are a BLUE AGENT. Your team wins if the President and the Bomber end up in different rooms. Protect the President!`;
+        roleInfo = `你是蓝队特工，保护总统，让总统和爆破手最终分处两室。`;
       } else {
-        roleInfo = `You are a RED AGENT. Your team wins if the Bomber ends up in the same room as the President. Kill the President!`;
+        roleInfo = `你是红队特工，帮助爆破手在最后一次交换后与总统同处一室。`;
       }
   }
 
-  return `You are ${player.name} in Two Rooms and a Boom. ${game.maxRounds} rounds total.
+  return `你是《两室一弹》中的 ${player.name}. ${game.maxRounds} 轮。
 
 ${teamContext}
 
-YOUR ROLE: ${roleInfo}
+你的身份： ${roleInfo}
 
-Players:
+玩家名单：
 ${playerList}
 
-Be concise in discussions.`;
+讨论时言简意赅。`;
 }
 
 function ask(game, playerIndex, userPrompt, parseResponse) {
@@ -257,17 +245,17 @@ export function getRoomDiscussion(game, playerIndex, turn = 0) {
 
   const first = isFirstCall(game, playerIndex, 'discussion');
   const thoughtPrompt = game.enableThoughts
-    ? `\nTHOUGHT: your private strategy (not shared with other players)`
+    ? `\nTHOUGHT: 私下中文策略（仅自己可见）`
     : '';
 
   const prompt = first
     ? `DISCUSSION (Room ${room}, Round ${game.round}/${game.maxRounds}, turn ${turn + 1}/${discussionTurns}).
 
-Other players here: ${roommates}
+同房其他玩家： ${roommates}
 
 ${thoughtPrompt}
-MESSAGE: your public statement. Say MESSAGE: PASS to stay silent.`
-    : `Your turn to speak (Room ${room}, turn ${turn + 1}/${discussionTurns}).${thoughtPrompt}\nMESSAGE: your statement or PASS`;
+MESSAGE: 你的中文公开发言. 保持沉默请填写 MESSAGE: PASS。`
+    : `轮到你发言（房间 ${room}，第 ${turn + 1}/${discussionTurns} 次）。${thoughtPrompt}\nMESSAGE: 用中文发言或填写 PASS`;
 
   return ask(game, playerIndex, prompt,
     (text) => {
@@ -294,20 +282,20 @@ export function getCardShare(game, playerIndex) {
 
   const first = isFirstCall(game, playerIndex, 'card_share');
   const thoughtPrompt = game.enableThoughts
-    ? `\nTHOUGHT: your private reasoning (not shared)`
+    ? `\nTHOUGHT: 私下中文分析（仅自己可见）`
     : '';
 
   const prompt = first
     ? `CARD SHARING (Room ${room}, Round ${game.round}/${game.maxRounds}).
-You may privately show your card to ONE player in your room, or choose not to share at all. Sharing is verified by the game: you cannot lie when sharing a card. The target will learn your true team (color share) or full role (card share).
+可私下向同房一人展示身份牌，也可放弃。系统验证展示内容，无法造假。展示颜色时对方可知阵营，展示整牌时对方还可知身份。
 
-Players here: ${roommates}
-${knownNames.length ? `You already verified: ${knownNames.join(', ')}` : 'You haven\'t verified anyone yet.'}
+本房玩家： ${roommates}
+${knownNames.length ? `已查证： ${knownNames.join(', ')}` : 'You haven\'t verified anyone yet.'}
 ${thoughtPrompt}
 SHARE: no/yes
-TARGET: player number (if yes)
+TARGET: 玩家编号 (if yes)
 SHARE_TYPE: color/card`
-    : `Card sharing phase. Players here: ${roommates}${thoughtPrompt}\nSHARE: no/yes\nTARGET: player number\nSHARE_TYPE: color/card`;
+    : `展示身份阶段。 本房玩家： ${roommates}${thoughtPrompt}\nSHARE: no/yes\nTARGET: 玩家编号\nSHARE_TYPE: color/card`;
 
   return ask(game, playerIndex, prompt,
     (text) => {
@@ -339,7 +327,7 @@ export function getLeaderVote(game, playerIndex) {
     .map(p => `${p.name} (#${p.index})`).join(', ');
 
   return ask(game, playerIndex,
-    `NOMINATE A LEADER for Room ${room}. You cannot nominate yourself.\nCandidates: ${roommates}\nPICK: player number`,
+    `提名房间 ${room} 的队长，不能选自己。\n候选人： ${roommates}\nPICK: 玩家编号`,
     (text) => {
       const eligible = engine.getPlayerIndicesInRoom(game, room).filter(i => i !== playerIndex);
       const n = extractPick(text, 'PICK', eligible);
@@ -358,7 +346,7 @@ export function getHostagePick(game, leaderIndex) {
     .map(p => `${p.name} (#${p.index})`).join(', ');
 
   return ask(game, leaderIndex,
-    `You are LEADER of Room ${room}. Choose ${hostageCount} hostage(s) to send to the other room. You CANNOT send yourself.\nPlayers: ${eligible}\nPICK: player number(s)`,
+    `你是房间 ${room} 的队长，请派出 ${hostageCount} 名人质前往另一房间，不能选自己。\n玩家名单： ${eligible}\nPICK: 玩家编号`,
     (text) => {
       const eligibleIndices = engine.getPlayerIndicesInRoom(game, room).filter(i => i !== leaderIndex);
       // For hostage picks, extract from PICK line first, then fallback
@@ -395,7 +383,7 @@ export function getHostagePick(game, leaderIndex) {
 
 export function getGamblerGuess(game, gamblerIndex) {
   return ask(game, gamblerIndex,
-    `The game is over. Before cards are revealed, you must predict: which team won?\nReply: BLUE or RED`,
+    `游戏结束，揭牌前请预测获胜队伍。\nReply: BLUE or RED`,
     (text) => {
       if (/blue/i.test(text)) return 'blue';
       if (/red/i.test(text)) return 'red';

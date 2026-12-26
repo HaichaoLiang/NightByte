@@ -21,12 +21,12 @@
           </thead>
           <tbody>
             <tr v-if="r._leaders">
-              <td class="rc-tr-label">Leader</td>
+              <td class="rc-tr-label">队长</td>
               <td v-html="r._leaders.A ? colorNameFn(r._leaders.A) : '-'"></td>
               <td v-html="r._leaders.B ? colorNameFn(r._leaders.B) : '-'"></td>
             </tr>
             <tr v-if="r._hostages">
-              <td class="rc-tr-label">Hostage</td>
+              <td class="rc-tr-label">人质</td>
               <td v-html="r._hostages.aToB || '-'"></td>
               <td v-html="r._hostages.bToA || '-'"></td>
             </tr>
@@ -37,8 +37,8 @@
       <template v-else-if="gameType === 'secret-dictator'">
         <div class="rc-info">{{ r.info }}</div>
         <div class="rc-result">
-          <span v-if="r.outcome === 'liberal'" class="rc-liberal">L</span>
-          <span v-else-if="r.outcome === 'fascist'" class="rc-fascist">F</span>
+          <span v-if="r.outcome === 'liberal'" class="rc-liberal">自由</span>
+          <span v-else-if="r.outcome === 'fascist'" class="rc-fascist">法西斯</span>
           <span v-else-if="r.outcome === 'rejected'" class="rc-rejected">X</span>
           <span v-else-if="r.outcome === 'chaos'" class="rc-chaos">!</span>
           <span v-else class="rc-pending">...</span>
@@ -115,7 +115,7 @@ const rounds = computed(() => {
       entry.outcome = e.chaos ? 'chaos' : (e.policy === 'liberal' ? 'liberal' : 'fascist')
     }
     if (e.type === 'power') {
-      const short = { investigate: 'Inv', special_election: 'Elec', peek: 'Peek', kill: 'Kill' }
+      const short = { investigate: '调查', special_election: '选举', peek: '看牌', kill: '处决' }
       entry.detail = short[e.power] || e.power
       if (e.power === 'kill' && e.target) entry.detail += ` ${e.target}`
     }
@@ -126,7 +126,7 @@ const rounds = computed(() => {
     }
     if (e.type === 'witch_save') {
       const target = e.target || entry.wolfTarget
-      entry.lines.push(`${ROLE_ICONS.witch} Saved ${target ? colorName(target) : 'the target'}`)
+      entry.lines.push(`${ROLE_ICONS.witch} 救下 ${target ? colorName(target) : '目标玩家'}`)
     }
     // witch_kill info comes from dawn.deaths with cause:witch, no separate line needed
     if (e.type === 'dawn') {
@@ -134,20 +134,20 @@ const rounds = computed(() => {
         entry.outcome = 'kill'
         for (const d of e.deaths) {
           const icon = d.cause === 'witch' ? ROLE_ICONS.witch : '\uD83D\uDC3A' // 🐺
-          entry.lines.push(`${icon} Killed ${colorName(d.name)}`)
+          entry.lines.push(`${icon} 出局 ${colorName(d.name)}`)
         }
       } else {
         entry.outcome = 'saved'
-        if (!entry.lines.some(l => l.includes('Saved'))) {
-          entry.lines.push('Everyone survived')
+        if (!entry.lines.some(l => l.includes('救下'))) {
+          entry.lines.push('平安夜')
         }
       }
     }
     if (e.type === 'elimination') {
-      entry.lines.push(`Voted out: ${colorName(e.player)}`)
+      entry.lines.push(`放逐：${colorName(e.player)}`)
     }
     if (e.type === 'no_elimination') {
-      entry.lines.push('No elimination')
+      entry.lines.push('无人出局')
     }
 
     // Undercover

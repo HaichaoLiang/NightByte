@@ -35,16 +35,21 @@ function getProviderForModel(model) {
   if (model.startsWith('gpt-') || model.startsWith('o1') || model.startsWith('o3') || model.startsWith('o4')) return 'openai';
   if (model.startsWith('gemini')) return 'google';
   if (model.startsWith('grok')) return 'xai';
+  if (model.startsWith('glm-')) return 'zhipu';
   if (model.startsWith('kimi')) return 'moonshot';
   return 'anthropic'; // fallback
 }
 
 // OpenAI-compatible base URLs
 const PROVIDER_URLS = {
+  deepseek: 'https://api.deepseek.com/v1',
+  dashscope: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+  ark: 'https://ark.cn-beijing.volces.com/api/v3',
   openai: 'https://api.openai.com/v1',
   google: 'https://generativelanguage.googleapis.com/v1beta/openai',
   xai: 'https://api.x.ai/v1',
-  moonshot: 'https://api.moonshot.ai/v1',
+  zhipu: 'https://open.bigmodel.cn/api/paas/v4',
+  moonshot: 'https://api.moonshot.cn/v1',
 };
 
 // --- Client cache ---
@@ -82,7 +87,9 @@ function getAnthropicClient(apiKey) {
 // --- DB key lookup (lazy import to avoid circular deps) ---
 let _getProviderWithKey = null;
 
-export function setKeyLookup(fn) {
+let modelProvider;
+export function setKeyLookup(fn, resolveProvider) {
+  modelProvider = resolveProvider;
   _getProviderWithKey = fn;
 }
 
@@ -97,6 +104,7 @@ function getApiKey(providerId) {
     openai: 'OPENAI_API_KEY',
     google: 'GOOGLE_API_KEY',
     xai: 'XAI_API_KEY',
+    zhipu: 'ZHIPU_API_KEY',
     moonshot: 'MOONSHOT_API_KEY',
   };
   return process.env[envMap[providerId]] || null;
@@ -146,7 +154,7 @@ function getGeminiClient() {
   const key = 'gemini';
   if (clients.has(key)) return clients.get(key);
   const apiKey = getApiKey('google');
-  if (!apiKey) throw new FatalLLMError('No Google API key configured. Add one in Settings.');
+  if (!apiKey) throw new FatalLLMError('尚未配置 Google 密钥，请前往设置添加。');
   const client = new GoogleGenAI({ apiKey });
   clients.set(key, client);
   return client;
@@ -154,7 +162,7 @@ function getGeminiClient() {
 
 // --- Google Gemini session call (native API with implicit caching) ---
 
-async function callGeminiSession({ model, systemPrompt, messages, maxTokens }) {
+async function callGeminiSession({ model, systemPrompt, messages, maxTokens, signal }) {
   const ai = getGeminiClient();
 
   // Convert messages from OpenAI format to Gemini format
@@ -163,17 +171,24 @@ async function callGeminiSession({ model, systemPrompt, messages, maxTokens }) {
     parts: [{ text: msg.content }],
   }));
 
-  const response = await ai.models.generateContent({
+ const response = await ai.models.generateContent({
     model,
     contents: geminiContents,
     config: {
-      maxOutputTokens: maxTokens,
-      systemInstruction: systemPrompt,
-      // Gemini 2.5 Pro requires thinking mode (min budget 1024).
-      // Flash can disable it (budget 0). Set low budget for Pro to minimize overhead.
-      thinkingConfig: { thinkingBudget: model.includes('pro') ? 1024 : 0 },
+        ...(signal ? { abortSignal: signal } : {}),
+        maxOutputTokens: maxTokens,
+        systemInstruction: systemPrompt,
+
+        // Only apply thinkingBudget to Gemini 2.5 models.
+        ...(model.startsWith('gemini-2.5-')
+            ? {
+                thinkingConfig: {
+                    thinkingBudget: model.includes('pro') ? 1024 : 0
+                }
+            }
+            : {}),
     },
-  });
+});
 
   const text = response.text || '';
   const usage = response.usageMetadata || {};
@@ -208,9 +223,22 @@ function buildAnthropicSystem(apiKey, systemPrompt, cacheControl) {
 
 // --- Anthropic call ---
 
+function anthropicText(response, model, playerName) {
+  const blocks = Array.isArray(response.content) ? response.content : [];
+  const text = blocks
+    .filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text)
+    .join('')
+    .trim();
+  if (text) return text;
+
+  const types = blocks.map(block => block?.type || 'unknown').join(', ') || 'empty';
+  throw new Error(`${playerName}（${model}）未返回可用正文，停止原因：${response.stop_reason || 'unknown'}，内容类型：${types}`);
+}
+
 async function callAnthropic({ model, systemPrompt, userPrompt, maxTokens, playerName }) {
   const apiKey = getApiKey('anthropic');
-  if (!apiKey) throw new FatalLLMError('No Anthropic API key configured. Add one in Settings.');
+  if (!apiKey) throw new FatalLLMError('尚未配置 Anthropic 密钥，请前往设置添加。');
   const client = getAnthropicClient(apiKey);
 
   const response = await client.messages.create({
@@ -221,16 +249,16 @@ async function callAnthropic({ model, systemPrompt, userPrompt, maxTokens, playe
   });
 
   return {
-    text: response.content[0].text.trim(),
+    text: anthropicText(response, model, playerName),
     usage: response.usage,
   };
 }
 
 // --- Anthropic session call (multi-turn) ---
 
-async function callAnthropicSession({ model, systemPrompt, messages, maxTokens, playerName }) {
+async function callAnthropicSession({ model, systemPrompt, messages, maxTokens, playerName, signal }) {
   const apiKey = getApiKey('anthropic');
-  if (!apiKey) throw new FatalLLMError('No Anthropic API key configured. Add one in Settings.');
+  if (!apiKey) throw new FatalLLMError('尚未配置 Anthropic 密钥，请前往设置添加。');
   const client = getAnthropicClient(apiKey);
 
   // Top-level automatic caching (Anthropic's recommended approach for multi-turn).
@@ -247,19 +275,29 @@ async function callAnthropicSession({ model, systemPrompt, messages, maxTokens, 
     cache_control: { type: 'ephemeral' },
     system: buildAnthropicSystem(apiKey, systemPrompt),
     messages,
-  });
+  }, signal ? {signal, maxRetries: 0} : undefined);
 
   return {
-    text: response.content[0].text.trim(),
+    text: anthropicText(response, model, playerName),
     usage: response.usage,
   };
 }
 
 // --- OpenAI-compatible session call (multi-turn) ---
 
-async function callOpenAISession({ provider, model, systemPrompt, messages, maxTokens, convId }) {
+function chatError(provider, response, body) {
+  if (provider !== 'ark') return new Error(`${provider} API error (${response.status}): ${body.slice(0, 200)}`);
+  let payload;
+  try { payload = JSON.parse(body); } catch { /* Proxy may return HTML. */ }
+  const code = payload?.error?.code;
+  const requestId = response.headers.get('x-request-id') || payload?.request_id;
+  const details = [code, requestId].filter(v => typeof v === 'string' && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v));
+  return new Error([`ark API error (${response.status})`, ...details].join(' · '));
+}
+
+async function callOpenAISession({ provider, model, systemPrompt, messages, maxTokens, convId, signal }) {
   const apiKey = getApiKey(provider);
-  if (!apiKey) throw new FatalLLMError(`No ${provider} API key configured. Add one in Settings.`);
+  if (!apiKey) throw new FatalLLMError(`尚未配置 ${provider} 密钥，请前往设置添加。`);
   const baseUrl = getBaseUrl(provider);
   const tokenParam = provider === 'openai' ? 'max_completion_tokens' : 'max_tokens';
 
@@ -275,6 +313,7 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
   }
 
   const response = await fetch(`${baseUrl}/chat/completions`, {
+    signal,
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -289,7 +328,7 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
 
   if (!response.ok) {
     const err = await response.text();
-    throw new Error(`${provider} API error (${response.status}): ${err.slice(0, 200)}`);
+    throw chatError(provider, response, err);
   }
 
   const data = await response.json();
@@ -305,7 +344,7 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
 
 async function callOpenAICompatible({ provider, model, systemPrompt, userPrompt, maxTokens }) {
   const apiKey = getApiKey(provider);
-  if (!apiKey) throw new FatalLLMError(`No ${provider} API key configured. Add one in Settings.`);
+  if (!apiKey) throw new FatalLLMError(`尚未配置 ${provider} 密钥，请前往设置添加。`);
   const baseUrl = getBaseUrl(provider);
 
   // OpenAI GPT-5+ uses max_completion_tokens, others use max_tokens
@@ -329,7 +368,7 @@ async function callOpenAICompatible({ provider, model, systemPrompt, userPrompt,
 
   if (!response.ok) {
     const err = await response.text();
-    throw new Error(`${provider} API error (${response.status}): ${err.slice(0, 200)}`);
+    throw chatError(provider, response, err);
   }
 
   const data = await response.json();
@@ -358,9 +397,11 @@ export async function askLLMSession({
   playerKey,
   parseResponse = (text) => text,
   retries = 2,
+  signal,
   maxTokens = 4096,
 }) {
-  const provider = getProviderForModel(model);
+  const provider = modelProvider?.(model) || getProviderForModel(model);
+  systemPrompt += '\n请全程使用简体中文进行游戏。公开发言要自然简洁，像在和同桌玩家说话。所有解释、线索和私下分析都用中文。严格保留规定的英文字段名、动作代码、枚举值、数字编号和换行格式。';
   const session = getSession(gameId, playerKey || playerName, systemPrompt);
 
   // Append user message to session
@@ -372,13 +413,13 @@ export async function askLLMSession({
 
       let result;
       if (provider === 'anthropic') {
-        result = await callAnthropicSession({ model, systemPrompt: session.systemPrompt, messages, maxTokens, playerName });
+        result = await callAnthropicSession({ signal, model, systemPrompt: session.systemPrompt, messages, maxTokens, playerName });
       } else if (provider === 'google') {
-        result = await callGeminiSession({ model, systemPrompt: session.systemPrompt, messages, maxTokens });
+        result = await callGeminiSession({ signal, model, systemPrompt: session.systemPrompt, messages, maxTokens });
       } else {
         // For xAI: use gameId+playerKey as stable conversation ID for cache routing
         const convId = `${gameId}:${playerKey || playerName}`;
-        result = await callOpenAISession({ provider, model, systemPrompt: session.systemPrompt, messages, maxTokens, convId });
+        result = await callOpenAISession({ signal, provider, model, systemPrompt: session.systemPrompt, messages, maxTokens, convId });
       }
 
       // Record assistant response and tokens in session
@@ -393,6 +434,10 @@ export async function askLLMSession({
       if (process.env.DEBUG_LLM) console.log(`[${playerName}] RAW: ${result.text.slice(0, 200)}`);
       return parseResponse(result.text);
     } catch (err) {
+      if (signal?.aborted) {
+        session.messages.pop();
+        throw signal.reason;
+      }
       if (isFatalError(err)) {
         console.error(`FATAL LLM error for ${playerName}: ${err.message}`);
         throw new FatalLLMError(err.message);
@@ -423,7 +468,8 @@ export async function askLLM({
   retries = 2,
   maxTokens = 4096,
 }) {
-  const provider = getProviderForModel(model);
+  const provider = modelProvider?.(model) || getProviderForModel(model);
+  systemPrompt += '\n请全程使用简体中文进行游戏。公开发言要自然简洁，像在和同桌玩家说话。所有解释、线索和私下分析都用中文。严格保留规定的英文字段名、动作代码、枚举值、数字编号和换行格式。';
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {

@@ -1,12 +1,28 @@
 <template>
   <div class="game-view">
-    <div v-if="loading" class="loading">Loading game...</div>
+    <div v-if="loading" class="loading">正在加载对局…</div>
     <div v-else-if="error" class="error">{{ error }}</div>
 
+    <template v-else-if="(isLive ? sseState.gameType : game?.game_type) === 'werewolf'">
+      <WolfStage :events="isLive ? liveEvents : logs" :players="inspectorPlayers" :live="isLive" />
+      <div v-if="isLive" class="game-controls">
+        <button v-if="sseState.status === 'running'" class="btn-warning btn-large" @click="pause">暂停比赛</button>
+        <button v-if="sseState.status === 'paused'" class="btn-primary btn-large" @click="resume">继续比赛</button>
+        <button v-if="['running','paused'].includes(sseState.status)" class="btn-danger btn-large" @click="stop">结束比赛</button>
+      </div>
+      <details>
+        <summary>完整记录与会话检查</summary>
+        <StatusBar :state="isLive ? sseState : finishedState" />
+        <PlayerChips :players="inspectorPlayers" :selectedIndex="selectedPlayer" @select="selectPlayer" />
+        <SessionInspector v-if="selectedPlayer >= 0" :session="selectedSession" :playerName="selectedPlayerName"
+          :playerRole="selectedPlayerRole" @close="selectedPlayer = -1" />
+        <LiveFeed :events="isLive ? liveEvents : logs" :running="false" gameType="werewolf" />
+      </details>
+    </template>
     <!-- LIVE MODE -->
     <template v-else-if="isLive">
       <div class="detail-header">
-        <h2>Game in progress</h2>
+        <h2>对局进行中</h2>
         <StatusBar :state="sseState" />
 
         <PlayerChips
@@ -24,9 +40,9 @@
         />
 
         <div class="game-controls">
-          <button v-if="sseState.status === 'running'" class="btn-warning btn-large" @click="pause">Pause</button>
-          <button v-if="sseState.status === 'paused'" class="btn-primary btn-large" @click="resume">Resume</button>
-          <button v-if="sseState.status === 'running' || sseState.status === 'paused'" class="btn-danger btn-large" @click="stop">Stop Game</button>
+          <button v-if="sseState.status === 'running'" class="btn-warning btn-large" @click="pause">暂停</button>
+          <button v-if="sseState.status === 'paused'" class="btn-primary btn-large" @click="resume">继续</button>
+          <button v-if="sseState.status === 'running' || sseState.status === 'paused'" class="btn-danger btn-large" @click="stop">结束对局</button>
         </div>
       </div>
 
@@ -69,6 +85,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useGameSSE } from '../composables/useGameSSE'
 import { fetchGame, fetchGameLogs, isStatic } from '../composables/useApi'
 import { formatTokens } from '../utils/format'
+import WolfStage from '../components/WolfStage.vue'
 import StatusBar from '../components/StatusBar.vue'
 import LiveFeed from '../components/LiveFeed.vue'
 import RoundCards from '../components/RoundCards.vue'
@@ -148,7 +165,11 @@ const finalPlayers = computed(() => {
   const players = (game.value?.players || []).map(p => ({ ...p, alive: true }))
   for (const event of logs.value) {
     // Day vote elimination
-    if (event.type === 'elimination') {
+    if (event.type === 'hunter_shot' && event.target) {
+      const victim = players.find(p => p.name === event.target)
+      if (victim) victim.alive = false
+    }
+    if (event.type === 'elimination' || event.type === 'explosion') {
       const idx = players.findIndex(p => p.name === event.player)
       if (idx >= 0) players[idx].alive = false
     }
@@ -255,3 +276,21 @@ onUnmounted(() => {
   if (sessionPollInterval) clearInterval(sessionPollInterval)
 })
 </script>
+
+<style scoped>
+.game-view:has(.forest) > .game-controls {
+  margin: 16px 2px;
+  gap: 12px;
+}
+.game-view:has(.forest) > .game-controls button {
+  padding: 10px 20px;
+  font-size: 15px;
+  border: 1px solid currentColor;
+  background: var(--bg2);
+  box-shadow: none;
+}
+.game-view:has(.forest) .btn-warning { color: var(--accent); }
+.game-view:has(.forest) .btn-danger { color: #ff838c; }
+.game-view:has(.forest) .btn-primary { color: var(--accent); }
+.game-view:has(.forest) > .game-controls button:hover { background: var(--bg3); }
+</style>

@@ -1,9 +1,9 @@
 <template>
   <div class="elo-view">
-    <h1>ELO Rankings</h1>
-    <div v-if="loading" class="loading">Loading ELO data...</div>
+    <h1>等级分排名</h1>
+    <div v-if="loading" class="loading">正在加载排名…</div>
     <div v-else-if="!elo?.overall?.length" class="empty-state">
-      <p>No ELO data yet. Play some games!</p>
+      <p>暂无排名，完成对局后即可查看。</p>
     </div>
     <template v-else>
       <div class="elo-tabs">
@@ -11,7 +11,7 @@
           class="elo-tab"
           :class="{ active: activeTab === 'all' }"
           @click="activeTab = 'all'"
-        >All Games</button>
+        >全部游戏</button>
         <button
           v-for="gt in elo.gameTypes"
           :key="gt"
@@ -23,17 +23,17 @@
 
       <div class="stats-grid" v-if="currentData">
         <div class="stat-card wide-card">
-          <h3>Overall</h3>
+          <h3>综合</h3>
           <EloTable :rows="currentData.overall" />
         </div>
 
         <div v-if="currentData.good?.length" class="stat-card">
-          <h3>Good Side</h3>
+          <h3>正方阵营</h3>
           <EloTable :rows="currentData.good" />
         </div>
 
         <div v-if="currentData.evil?.length" class="stat-card">
-          <h3>Evil Side</h3>
+          <h3>反方阵营</h3>
           <EloTable :rows="currentData.evil" />
         </div>
       </div>
@@ -46,10 +46,10 @@ import { ref, computed, onMounted } from 'vue'
 import EloTable from '../components/EloTable.vue'
 
 const GAME_TYPE_LABELS = {
-  'secret-dictator': 'Secret Dictator',
-  'werewolf': 'Werewolf',
-  'two-rooms': 'Two Rooms',
-  'undercover': 'Undercover',
+  'secret-dictator': '秘密独裁者',
+  'werewolf': '狼人杀',
+  'two-rooms': '两室一弹',
+  'undercover': '谁是卧底',
 }
 
 const elo = ref(null)

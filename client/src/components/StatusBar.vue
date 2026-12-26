@@ -2,73 +2,73 @@
   <div class="status-bar" :class="`status-${state.status}`">
     <div class="status-items">
       <div class="status-item">
-        <span class="status-label">Status</span>
+        <span class="status-label">状态</span>
         <span class="status-value" :class="`status-${state.status}`">{{ statusText }}</span>
       </div>
       <div class="status-item">
-        <span class="status-label">Round</span>
+        <span class="status-label">轮次</span>
         <span class="status-value">{{ state.round }}</span>
       </div>
       <!-- Secret Dictator stats -->
       <template v-if="state.gameType === 'secret-dictator' || (!state.gameType && state.liberalPolicies !== undefined)">
         <div class="status-item">
-          <span class="status-label">Liberal</span>
+          <span class="status-label">自由派</span>
           <span class="status-value good">{{ state.liberalPolicies }}/{{ state.liberalTarget || 5 }}</span>
         </div>
         <div class="status-item">
-          <span class="status-label">Fascist</span>
+          <span class="status-label">法西斯</span>
           <span class="status-value evil">{{ state.fascistPolicies }}/{{ state.fascistTarget || 6 }}</span>
         </div>
         <div class="status-item">
-          <span class="status-label">Elections</span>
+          <span class="status-label">选举</span>
           <span class="status-value">{{ state.electionTracker }}/3</span>
         </div>
       </template>
       <!-- Werewolf stats -->
       <template v-else-if="state.gameType === 'werewolf'">
         <div class="status-item">
-          <span class="status-label">Alive</span>
+          <span class="status-label">存活</span>
           <span class="status-value">{{ state.aliveTotal || '?' }}</span>
         </div>
         <div class="status-item">
-          <span class="status-label">Wolves</span>
+          <span class="status-label">狼人</span>
           <span class="status-value evil">{{ state.aliveWolves }}<template v-if="state.totalWolves">/{{ state.totalWolves }}</template></span>
         </div>
         <div class="status-item">
-          <span class="status-label">Villagers</span>
+          <span class="status-label">好人</span>
           <span class="status-value good">{{ state.aliveVillagers }}<template v-if="state.totalVillagers">/{{ state.totalVillagers }}</template></span>
         </div>
       </template>
       <!-- Two Rooms stats -->
       <template v-else-if="state.gameType === 'two-rooms'">
         <div class="status-item">
-          <span class="status-label">Room A</span>
+          <span class="status-label">甲房</span>
           <span class="status-value">{{ state.roomACount || '?' }}</span>
         </div>
         <div class="status-item">
-          <span class="status-label">Room B</span>
+          <span class="status-label">乙房</span>
           <span class="status-value">{{ state.roomBCount || '?' }}</span>
         </div>
       </template>
       <div class="status-item">
-        <span class="status-label">Tokens</span>
+        <span class="status-label">Token</span>
         <span class="status-value">{{ formatTokens(effectiveInput) }} / {{ formatTokens(state.tokensOutput) }}</span>
-        <span v-if="cacheSavings > 0" class="status-sub">{{ cacheSavings }}% saved by cache</span>
+        <span v-if="cacheSavings > 0" class="status-sub">{{ cacheSavings }}% 缓存节省</span>
       </div>
       <div class="status-item">
-        <span class="status-label">API Calls</span>
+        <span class="status-label">接口调用</span>
         <span class="status-value">{{ state.apiCalls }}</span>
       </div>
     </div>
     <div v-if="matchup" class="status-matchup-block">
       <div class="status-matchup-row">
         <span class="matchup-faction matchup-good">{{ matchup.goodLabel }}</span>
-        <span class="matchup-vs">vs</span>
+        <span class="matchup-vs">对阵</span>
         <span class="matchup-faction matchup-evil">{{ matchup.evilLabel }}</span>
       </div>
       <div class="status-matchup-models">
         <span class="matchup-model-tag matchup-good">{{ matchup.goodModel }}</span>
-        <span class="matchup-vs">vs</span>
+        <span class="matchup-vs">对阵</span>
         <span class="matchup-model-tag matchup-evil">{{ matchup.evilModel }}</span>
       </div>
     </div>
@@ -115,22 +115,22 @@ const cacheSavings = computed(() => {
 
 const statusText = computed(() => {
   const labels = {
-    idle: 'Ready',
-    connecting: 'Starting...',
-    running: 'In progress',
-    paused: 'Paused',
-    finished: 'Finished',
-    error: 'Error',
+    idle: '就绪',
+    connecting: '启动中…',
+    running: '进行中',
+    paused: '已暂停',
+    finished: '已结束',
+    error: '错误',
   }
   return labels[props.state.status] || props.state.status
 })
 
 const WINNER_LABELS = {
-  liberal: 'LIBERAL WIN', fascist: 'FASCIST WIN',
-  villager: 'VILLAGER WIN', werewolf: 'WEREWOLF WIN',
-  blue: 'BLUE TEAM WIN', red: 'RED TEAM WIN',
-  civilian: 'CIVILIAN WIN', undercover: 'UNDERCOVER WIN',
-  draw: 'DRAW',
+  liberal: '自由派获胜', fascist: '法西斯获胜',
+  villager: '村民获胜', werewolf: '狼人获胜',
+  blue: '蓝队获胜', red: '红队获胜',
+  civilian: '平民获胜', undercover: '卧底获胜',
+  draw: '平局',
 }
 
 const isGoodWinner = computed(() =>
@@ -142,10 +142,10 @@ const winnerLabel = computed(() =>
 )
 
 const FACTION_LABELS = {
-  'secret-dictator': { good: 'Liberal', evil: 'Fascist' },
-  'werewolf': { good: 'Villager', evil: 'Werewolf' },
-  'two-rooms': { good: 'Blue', evil: 'Red' },
-  'undercover': { good: 'Civilian', evil: 'Undercover' },
+  'secret-dictator': { good: '自由派', evil: '法西斯' },
+  'werewolf': { good: '村民', evil: '狼人' },
+  'two-rooms': { good: '蓝方', evil: '红方' },
+  'undercover': { good: '平民', evil: '卧底' },
 }
 
 const matchup = computed(() => {

@@ -1,104 +1,28 @@
-# Werewolf (Loup-Garou)
+# 狼人杀
 
-Classic social deduction: villagers hunt werewolves by day, werewolves hunt villagers by night.
+开局先固定模型座号，再独立洗牌。批量对战逐局重新发牌。每个座位使用单独的模型会话，观战者可以查看全部身份和夜间行动。模型只收到公共记录、自己的身份和合法私密信息。
 
-## Roles
+| 人数 | 狼人 | 神职 | 平民 |
+| --- | --- | --- | --- |
+| 5 | 1 | 预言家、女巫 | 2 |
+| 6 | 2 | 预言家、女巫 | 2 |
+| 7 | 2 | 预言家、女巫、猎人 | 2 |
+| 8 | 3 | 预言家、女巫、猎人 | 2 |
+| 9 | 3 | 预言家、女巫、猎人 | 3 |
+| 10 | 3 | 预言家、女巫、猎人、守卫 | 3 |
+| 11 | 4 | 预言家、女巫、猎人、守卫 | 3 |
+| 12 | 4 | 预言家、女巫、猎人、守卫 | 4 |
 
-| Role | Team | Ability |
-|------|------|---------|
-| Werewolf (x2) | Evil | Choose a victim each night. Private chat to coordinate. |
-| Seer (x1) | Village | Inspect one player each night to learn their true role. |
-| Witch (x1) | Village | One save potion (revive tonight's victim) + one kill potion (poison any player). Single-use each. |
-| Villager | Village | No special ability. Vote to find the wolves. |
+9 人守卫局用守卫替换一名平民。12 人狼王局用狼王替换一名狼人。狼王被刀或放逐时可开枪，被毒、自爆或被枪带走时不能开枪。
 
-## Win Conditions
+## 流程与胜负
 
-- **Village wins**: both werewolves eliminated.
-- **Wolves win**: wolves equal or outnumber villagers (parity).
+1. 守卫、狼队、女巫、预言家依次行动。狼队可空刀，平票按最靠前的狼队座位裁决。守卫不能连守同一人。同守同救则被刀者出局。女巫每晚最多用一瓶药，解药用完后看不到刀口。自救可选仅首夜或全程禁止。
+2. 8 人起默认首夜后竞选警长，可在开局设置调整。上警者竞选发言，可退水。未上警者投票。随后公布死讯，隐藏死因。猎人中毒不能开枪。首夜死者和被放逐者有遗言。
+3. 警长选择发言方向，最后发言，放逐时持 1.5 票。警长死亡时可移交或撕毁警徽。无警长从最近死者下家开始。竞选和放逐平票时加赛发言并重投，仍平票则无人当选或无人出局。
+4. 狼人可在白天决策时自爆，也可预设在指定座位公开发言后自爆。自爆取消当日剩余发言和投票，上警期间自爆吞徽。公开发言限时 60 秒，超时禁言，场外言论按关键词过滤。
+5. 每次出局立即判定。狼人全灭则好人胜，平民或神职任意一类全灭则狼人胜。胜负确定后停止后续技能和遗言。
 
-## Game Flow
+## 本地测试
 
-1. **Mayor Election**: candidates run, everyone votes. Mayor breaks ties.
-2. **Night**: wolves chat + choose target, seer inspects, witch decides save/poison.
-3. **Day (Village Council)**: sequential discussion (2 rounds), then elimination vote.
-4. Repeat Night/Day until a win condition is met.
-
-### Village Council (Discussion)
-
-Players speak **one at a time** in sequence. Each speaker sees everything said before them and can react, counter, or build on arguments.
-
-- **Round 1**: Mayor speaks first, then shuffled order.
-- **Round 2**: Mentioned/attacked players speak first, then others.
-
-This replaces the older parallel discussion model where everyone spoke simultaneously without seeing each other's messages.
-
-## Recommended Player Count: 7
-
-**Default: 7 players** (2 wolves, 1 seer, 1 witch, 3 villagers).
-
-### Why 7 over 6
-
-With 6 players (2W/4V), the game is effectively decided by a single vote:
-
-1. Night 1: wolves kill someone, witch almost always saves (optimal play).
-2. Day 1: village must correctly identify a wolf. One mistake = game over.
-3. If a villager is eliminated Day 1: 3V vs 2W. Wolves kill Night 2: 2V vs 2W. Parity. Wolves win.
-
-The village has **zero margin for error**. A single mislynch on Day 1 ends the game mathematically. This makes outcomes feel random rather than skill-based: the wolves only need to win ONE social manipulation, and the game snowballs from there.
-
-With 7 players (2W/5V), the math changes:
-
-1. Night 1: wolves kill, witch saves. Still 7 alive.
-2. Day 1 mislynch: 4V vs 2W. Wolves kill Night 2: 3V vs 2W.
-3. Day 2: village gets a SECOND chance to find a wolf.
-4. Only TWO consecutive mislynches lose the game.
-
-This means:
-- **Wolves must sustain deception across multiple days**, not just win one vote.
-- **The Seer gets 2+ useful inspections** instead of one that often comes too late.
-- **The Witch can use poison with information** (Day 1 reveals alignments) instead of guessing blindly.
-- **Conversation patterns emerge over time**: shifts, contradictions, and voting records become meaningful data across rounds.
-- **The sequential Village Council discussion matters more**: wolves who pivot or coordinate get exposed over multiple rounds.
-
-### Empirical observations (ArenAI testing, March 2026)
-
-At 6 players with Opus 4.6 (wolves) vs GPT-5.4 (villagers):
-- Games consistently end in 2 rounds regardless of which side wins.
-- The witch save on Night 1 is near-universal (correct play).
-- The entire game hinges on Day 1's single elimination vote.
-- When wolves successfully redirect suspicion onto a villager Day 1, the game is mathematically over before Day 2 discussion even happens.
-- Villagers who correctly identify wolves (e.g., David naming Clara in the observed game) often can't overcome momentum once they're already the target of a wolf-initiated wagon.
-
-At 7 players, the extra villager creates breathing room for the village to recover from mistakes, making the benchmark results more reflective of actual model capability rather than Day 1 coin-flip dynamics.
-
-### Configuration
-
-```js
-// Default (recommended for benchmarks)
-{ playerCount: 7 }
-
-// Smaller games (faster but more volatile)
-{ playerCount: 6 }
-
-// Larger games (8-10, more villagers, same 2 wolves)
-{ playerCount: 8 }
-```
-
-## Token Budget (approximate, 7 players)
-
-With Village Council sequential discussion and session-based caching:
-
-| Phase | Calls per round | Notes |
-|-------|----------------|-------|
-| Mayor election | 7 (candidacy) + 7 (vote) | Once per game |
-| Wolf chat | 4-6 | 2 wolves, 2-3 exchanges |
-| Night actions | 3-4 | Seer + witch + wolf final vote |
-| Day discussion | 14 | 7 players x 2 rounds (sequential) |
-| Day vote | 7 | Simultaneous |
-
-Typical game (2-3 rounds): 60-120k input tokens, 50-80 API calls.
-
-Cache savings improve over time as conversations grow past thresholds:
-- GPT: effective from ~1,024 tokens (round 1)
-- Anthropic Sonnet: from ~1,024 tokens (round 1-2)
-- Anthropic Opus: from ~4,096 tokens (round 2-3)
+在仓库根目录运行 `node --test games/werewolf/rules.test.js`。测试使用模拟玩家和本地模拟响应。

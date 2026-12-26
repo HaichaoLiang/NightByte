@@ -7,13 +7,13 @@ import * as engine from './engine.js';
 import * as prompts from './prompts.js';
 
 export const id = 'two-rooms';
-export const name = 'Two Rooms and a Boom';
-export const description = 'Two teams, two rooms, one bomb. Blue protects the President. Red sends the Bomber. 3 rounds of social deduction with hostage exchanges.';
+export const name = '两室一弹';
+export const description = '两队分居两室，三轮交换后检验总统与爆破手是否同房。';
 
 export const defaultConfig = {
   playerCount: 8,
-  names: ['Alice', 'Bruno', 'Clara', 'David', 'Eva', 'Felix', 'Gina', 'Hugo', 'Iris', 'Jules', 'Karl', 'Luna', 'Max', 'Nina', 'Oscar', 'Petra', 'Quinn', 'Rosa', 'Sven', 'Tina'],
-  model: 'claude-sonnet-4-5',
+  names: ['阿辰', '小满', '林川', '安宁', '子墨', '青禾', '星野', '白露', '长风', '云舒', '北辰', '明月', '初夏', '江南', '晓雨', '小雪', '秋白', '清和', '春晓', '远山'],
+  model: 'claude-sonnet-4-6',
   enableThoughts: false,
 };
 
@@ -90,11 +90,11 @@ async function phaseDiscussion(game, { onEvent, checkPause }) {
   const display = getDisplayState(game);
   // 2 discussion turns per round (including final round)
   const discussionTurns = 2;
-  narrate(onEvent, `Round ${game.round}/${game.maxRounds}: Room A (${display.roomACount}) and Room B (${display.roomBCount}). ${discussionTurns} discussion turn(s).`);
+  narrate(onEvent, `第 ${game.round}/${game.maxRounds} 轮，甲房 ${display.roomACount} 人，乙房 ${display.roomBCount} 人，共讨论 ${discussionTurns} 次。`);
   onEvent({ type: 'round_start', round: game.round, ...display });
 
   for (let turn = 0; turn < discussionTurns; turn++) {
-    if (turn > 0) narrate(onEvent, `Discussion turn ${turn + 1}/${discussionTurns}.`);
+    if (turn > 0) narrate(onEvent, `第 ${turn + 1}/${discussionTurns} 次讨论。`);
 
     // Both rooms discuss in parallel, but within each room it's sequential
     await Promise.all([
@@ -104,7 +104,7 @@ async function phaseDiscussion(game, { onEvent, checkPause }) {
   }
 
   // Card sharing phase — sequential within each room (rooms in parallel)
-  narrate(onEvent, `Card sharing: players may privately show their card to one person in their room.`);
+  narrate(onEvent, `同房玩家可以私下向一人展示身份牌。`);
   await Promise.all([
     runRoomCardSharing(game, 'A', onEvent),
     runRoomCardSharing(game, 'B', onEvent),
@@ -173,7 +173,7 @@ async function runRoomCardSharing(game, room, onEvent) {
 async function phaseLeaderPick(game, { onEvent }) {
   // Elect a leader in each room every round (composition changes after exchanges)
   for (const room of ['A', 'B']) {
-    narrate(onEvent, `Room ${room} elects a leader.`);
+    narrate(onEvent, `房间 ${room} 开始选举队长。`);
 
     const roomPlayers = engine.getPlayerIndicesInRoom(game, room);
     const votePromises = roomPlayers.map(i =>
@@ -192,7 +192,7 @@ async function phaseLeaderPick(game, { onEvent }) {
     const leaderId = parseInt(sorted[0][0]);
     engine.setLeader(game, room, leaderId);
 
-    narrate(onEvent, `${game.players[leaderId].name} is elected leader of Room ${room}.`);
+    narrate(onEvent, `${game.players[leaderId].name} 当选房间 ${room} 的队长。`);
     onEvent({ type: 'leader_elected', room, player: game.players[leaderId].name, ...getDisplayState(game) });
   }
 
@@ -201,7 +201,7 @@ async function phaseLeaderPick(game, { onEvent }) {
 
 async function phaseHostagePick(game, { onEvent }) {
   const hostageCount = engine.getHostageCount(game);
-  narrate(onEvent, `Leaders choose ${hostageCount} hostage(s) to exchange.`);
+  narrate(onEvent, `队长各选 ${hostageCount} 名人质交换。`);
 
   // Both leaders pick simultaneously
   const [picksA, picksB] = await Promise.all([
@@ -227,7 +227,7 @@ async function phaseExchange(game, { onEvent }) {
 
   engine.executeExchange(game);
 
-  narrate(onEvent, `Exchange: ${aToB.join(', ')} moved to Room B. ${bToA.join(', ')} moved to Room A.`);
+  narrate(onEvent, `交换完成，${aToB.join(', ')} 前往乙房，${bToA.join(', ')} 前往甲房。`);
   onEvent({
     type: 'exchange',
     aToB,
@@ -255,7 +255,7 @@ async function phaseGamblerGuess(game, { onEvent }) {
     return;
   }
 
-  narrate(onEvent, `${game.players[gamblerIndex].name} (Gambler) must predict the winner before cards are revealed.`);
+  narrate(onEvent, `赌徒 ${game.players[gamblerIndex].name} 请在揭牌前预测胜方。`);
 
   const guess = await prompts.getGamblerGuess(game, gamblerIndex);
   game.gamblerGuess = guess;

@@ -1,9 +1,9 @@
 <template>
   <div class="token-stats-view">
-    <h1>Token Usage</h1>
-    <div v-if="loading" class="loading">Loading token data...</div>
+    <h1>Token 用量统计</h1>
+    <div v-if="loading" class="loading">正在加载 Token 用量…</div>
     <div v-else-if="!data?.models?.length" class="empty-state">
-      <p>No token data yet. Play some games!</p>
+      <p>暂无 Token 用量记录。</p>
     </div>
     <template v-else>
       <div class="elo-tabs">
@@ -11,7 +11,7 @@
           class="elo-tab"
           :class="{ active: activeTab === 'all' }"
           @click="activeTab = 'all'"
-        >All Games</button>
+        >全部游戏</button>
         <button
           v-for="gt in data.gameTypes"
           :key="gt"
@@ -24,41 +24,41 @@
       <!-- Global overview -->
       <div class="totals-bar" v-if="currentData">
         <div class="total-item total-cost">
-          <span class="total-label">Est. cost</span>
+          <span class="total-label">预计费用</span>
           <span class="total-value">${{ fmtCost(currentData.totals.cost) }}</span>
         </div>
         <div class="total-item">
-          <span class="total-label">Total tokens</span>
+          <span class="total-label">Token 总量</span>
           <span class="total-value">{{ fmt(currentData.totals.total) }}</span>
         </div>
         <div class="total-item">
-          <span class="total-label">Input</span>
+          <span class="total-label">输入</span>
           <span class="total-value">{{ fmt(currentData.totals.input) }}</span>
         </div>
         <div class="total-item">
-          <span class="total-label">Output</span>
+          <span class="total-label">输出</span>
           <span class="total-value">{{ fmt(currentData.totals.output) }}</span>
         </div>
         <div class="total-item">
-          <span class="total-label">Cache read</span>
+          <span class="total-label">缓存读取</span>
           <span class="total-value">{{ fmt(currentData.totals.cacheRead) }}</span>
         </div>
       </div>
 
       <!-- Per-model table -->
       <div class="stat-card wide-card" v-if="currentData">
-        <h3>By Model</h3>
+        <h3>按模型</h3>
         <table class="token-table">
           <thead>
             <tr>
-              <th>Model</th>
-              <th class="right">Games</th>
-              <th class="right">Input</th>
-              <th class="right">Output</th>
-              <th class="right">Cache</th>
-              <th class="right">Total</th>
-              <th class="right">Cost</th>
-              <th class="right">Avg/game</th>
+              <th>模型</th>
+              <th class="right">对局</th>
+              <th class="right">输入</th>
+              <th class="right">输出</th>
+              <th class="right">缓存</th>
+              <th class="right">合计</th>
+              <th class="right">费用</th>
+              <th class="right">场均</th>
             </tr>
           </thead>
           <tbody>
@@ -78,16 +78,16 @@
 
       <!-- Per-game breakdown -->
       <div class="stat-card wide-card" v-if="currentData">
-        <h3>Per Game</h3>
+        <h3>每局</h3>
         <table class="token-table game-table">
           <thead>
             <tr>
-              <th>Game</th>
-              <th>Type</th>
-              <th class="right">Input</th>
-              <th class="right">Output</th>
-              <th class="right">Total</th>
-              <th class="right">Cost</th>
+              <th>游戏</th>
+              <th>类型</th>
+              <th class="right">输入</th>
+              <th class="right">输出</th>
+              <th class="right">合计</th>
+              <th class="right">费用</th>
             </tr>
           </thead>
           <tbody>
@@ -116,10 +116,10 @@ import { ref, computed, onMounted } from 'vue'
 import { formatTokens as fmt, shortModel, formatDate } from '../utils/format.js'
 
 const GAME_TYPE_LABELS = {
-  'secret-dictator': 'Secret Dictator',
-  'werewolf': 'Werewolf',
-  'two-rooms': 'Two Rooms',
-  'undercover': 'Undercover',
+  'secret-dictator': '秘密独裁者',
+  'werewolf': '狼人杀',
+  'two-rooms': '两室一弹',
+  'undercover': '谁是卧底',
 }
 
 const data = ref(null)

@@ -11,7 +11,7 @@
       @click="$emit('select', p.index)"
     >
       <span class="chip-name">{{ p.name }}</span>
-      <span class="chip-role">{{ p.role }}</span>
+      <span class="chip-role">{{ zh(p.role) }}</span>
       <span v-if="p.word" class="chip-word">"{{ p.word }}"</span>
       <span v-if="p.tokens" class="chip-tokens">
         {{ formatK(p.tokens.input + p.tokens.cacheRead + p.tokens.cacheWrite) }}
@@ -22,6 +22,7 @@
 </template>
 
 <script setup>
+import { zh } from '../utils/zh'
 defineProps({
   players: { type: Array, default: () => [] },
   selectedIndex: { type: Number, default: -1 },

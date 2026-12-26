@@ -12,13 +12,13 @@ import * as engine from './engine.js';
 import * as prompts from './prompts.js';
 
 export const id = 'undercover';
-export const name = 'Undercover';
-export const description = 'Word-based social deduction: civilians and an undercover agent have similar but different secret words. Give subtle clues, detect the odd one out.';
+export const name = '谁是卧底';
+export const description = '轮流描述近义词，通过线索找出卧底。';
 
 export const defaultConfig = {
   playerCount: 4,
-  names: ['Alice', 'Bruno', 'Clara', 'David', 'Eva', 'Felix', 'Gina', 'Hugo', 'Iris', 'Jules'],
-  model: 'claude-sonnet-4-5',
+  names: ['阿辰', '小满', '林川', '安宁', '子墨', '青禾', '星野', '白露', '长风', '云舒', '北辰', '明月', '初夏', '江南', '晓雨', '小雪', '秋白', '清和', '春晓', '远山'],
+  model: 'claude-sonnet-4-6',
   enableThoughts: true,
   discussionRounds: 1,
 };
@@ -86,7 +86,7 @@ function narrate(onEvent, text) {
 async function phaseClue(game, { onEvent, checkPause }) {
   const alive = engine.getAliveIndices(game);
 
-  narrate(onEvent, `Round ${game.round}: each player gives a clue about their secret word.`);
+  narrate(onEvent, `第 ${game.round} 轮，依次描述自己的词。`);
   onEvent({ type: 'clue_phase_start', round: game.round, ...getDisplayState(game) });
 
   // Round 1: undercover speaks last so they can hear civilian clues and adapt.
@@ -133,7 +133,7 @@ async function phaseDiscussion(game, { onEvent, checkPause }) {
   const alive = engine.getAliveIndices(game);
   const rounds = Math.max(1, game.discussionRounds || 1);
 
-  narrate(onEvent, `Discussion: who gave a suspicious clue?`);
+  narrate(onEvent, `讨论开始，谁的描述可疑？`);
 
   for (let dr = 0; dr < rounds; dr++) {
     // Shuffle speaking order, but put mentioned/accused players first after round 0
@@ -193,7 +193,7 @@ function getSpeakingOrder(game, alive, roundIndex) {
 async function phaseVote(game, { onEvent }) {
   const alive = engine.getAliveIndices(game);
 
-  narrate(onEvent, `Vote: eliminate the player you think is the Undercover.`);
+  narrate(onEvent, `请投出你认为的卧底。`);
 
   // Simultaneous votes
   const votePromises = alive.map(i => prompts.getVote(game, i).then(v => ({ i, ...v })));
@@ -221,7 +221,7 @@ async function phaseVote(game, { onEvent }) {
     eliminatedIndex = tied[0];
   } else {
     // Runoff
-    narrate(onEvent, `Tie between ${tied.map(i => game.players[i].name).join(' and ')}. Runoff vote.`);
+    narrate(onEvent, `${tied.map(i => game.players[i].name).join('、')} 平票，请重新投票。`);
     onEvent({ type: 'runoff', tied: tied.map(i => game.players[i].name) });
 
     const runoffPromises = alive.map(i => prompts.getRunoffVote(game, i, tied).then(v => ({ i, ...v })));
@@ -244,13 +244,13 @@ async function phaseVote(game, { onEvent }) {
     if (eliminatedIndex === null) {
       const tiedIndices = runoffTied.map(([idx]) => parseInt(idx));
       eliminatedIndex = tiedIndices[Math.floor(Math.random() * tiedIndices.length)];
-      narrate(onEvent, `Still tied. Random elimination.`);
+      narrate(onEvent, `仍然平票，随机淘汰一人。`);
     }
   }
 
   engine.eliminatePlayer(game, eliminatedIndex);
   const eliminated = game.players[eliminatedIndex];
-  narrate(onEvent, `${eliminated.name} is eliminated. They were a ${eliminated.role}.`);
+  narrate(onEvent, `${eliminated.name} 出局，身份为 ${eliminated.role}。`);
   onEvent({
     type: 'elimination',
     player: eliminated.name,

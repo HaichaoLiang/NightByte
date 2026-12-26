@@ -1,3 +1,4 @@
+import { zh } from './zh'
 export function formatTokens(n) {
   if (!n) return '0'
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M'
@@ -22,7 +23,7 @@ export function shortModel(m) {
 }
 
 export function formatDate(dateStr) {
-  return new Date(dateStr).toLocaleString('fr-FR', {
+  return new Date(dateStr).toLocaleString('zh-CN', {
     day: '2-digit',
     month: '2-digit',
     hour: '2-digit',
@@ -32,13 +33,13 @@ export function formatDate(dateStr) {
 
 export function winReasonLabel(reason) {
   const labels = {
-    five_liberal_policies: '5 liberal policies enacted',
-    six_fascist_policies: '6 fascist policies enacted',
-    dictator_elected: 'Dictator elected Chancellor',
-    dictator_killed: 'Dictator was executed',
-    max_rounds: 'Maximum rounds reached',
+    five_liberal_policies: '通过五项自由派政策',
+    six_fascist_policies: '通过六项法西斯政策',
+    dictator_elected: '独裁者当选总理',
+    dictator_killed: '独裁者被处决',
+    max_rounds: '达到轮次上限',
   }
-  return labels[reason] || reason
+  return labels[reason] || zh(reason)
 }
 
 export function getModelsSummary(game) {

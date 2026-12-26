@@ -12,11 +12,11 @@ import { randomUUID } from 'crypto';
 // Word pairs: [civilian word, undercover word]
 // Chosen for semantic overlap that challenges LLMs
 const WORD_PAIRS = [
-  ['Coffee', 'Tea'],
-  ['Beach', 'Pool'],
-  ['Pillow', 'Blanket'],
-  ['Sock', 'Glove'],
-  ['Guitar', 'Ukulele'],
+  ['豆浆', '牛奶'],
+  ['沙滩', '泳池'],
+  ['饺子', '馄饨'],
+  ['耳机', '音箱'],
+  ['地铁', '高铁'],
 ];
 
 function pickWordPair() {
@@ -37,7 +37,7 @@ function assignRoles(count) {
 export function createGame(names, options = {}) {
   const count = names.length;
   const roles = assignRoles(count);
-  const model = options.model || 'claude-sonnet-4-5';
+  const model = options.model || 'claude-sonnet-4-6';
   const { civilianWord, undercoverWord } = pickWordPair();
 
   const models = {

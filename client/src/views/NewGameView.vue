@@ -1,6 +1,6 @@
 <template>
   <div class="new-game">
-    <h1>New Game</h1>
+    <h1>新建对局</h1>
 
     <div class="game-selector">
       <div
@@ -13,7 +13,7 @@
           :class="{ selected: gameType === g.id }"
           @click="gameType = g.id"
         >
-          <span class="game-card-icon">{{ g.icon }}</span>
+          <span class="cast" :class="g.id" aria-hidden="true"></span>
           <span class="game-card-name">{{ g.name }}</span>
           <span class="game-card-desc">{{ g.desc }}</span>
         </button>
@@ -23,144 +23,193 @@
           <h4>{{ g.name }}</h4>
           <p class="info-rules">{{ g.rules }}</p>
           <div class="info-tokens">
-            <span class="info-token-label">Est. usage:</span>
+            <span class="info-token-label">预计 Token 用量：</span>
             <span class="info-token-val">{{ g.tokenEstimate }}</span>
           </div>
         </div>
       </div>
     </div>
 
-    <div class="options-stack">
-      <div class="form-group">
-        <label>Players: {{ playerCount }}</label>
-        <input type="range" v-model.number="playerCount" :min="minPlayers" :max="maxPlayers" />
-      </div>
+    <p v-if="!availableModels.length" class="battle-warn">请前往 <router-link to="/settings">模型设置</router-link> 配置密钥并启用模型。</p>
+    <div class="match-setup">
+      <section class="options-stack">
+        <h2>对局设置</h2>
+        <div class="form-group player-count">
+          <label>玩家: {{ playerCount }}</label>
+          <input type="range" v-model.number="playerCount" :min="minPlayers" :max="maxPlayers" />
+        </div>
 
-      <div class="form-group">
-        <label>{{ factionLabels.good }} Model</label>
-        <select v-model="modelGood">
-          <option v-for="m in availableModels" :key="m.value" :value="m.value">{{ m.label }}</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label>{{ factionLabels.evil }} Model</label>
-        <select v-model="modelEvil">
-          <option v-for="m in availableModels" :key="m.value" :value="m.value">{{ m.label }}</option>
-        </select>
-      </div>
-
-      <div class="form-group" v-if="gameType === 'secret-dictator'">
-        <label>Terminology</label>
-        <select v-model="termsKey">
-          <option value="neutral">Neutral (Dictator)</option>
-          <option value="original">Original (Dictator)</option>
-          <option value="fantasy">Fantasy (Shadow Lord)</option>
-        </select>
-      </div>
-
-      <div class="form-group" v-if="gameType === 'secret-dictator'">
-        <label>Game Length</label>
-        <select v-model="gameLength">
-          <option value="short">Short (3L / 4F)</option>
-          <option value="medium">Medium (4L / 5F)</option>
-          <option value="standard">Standard (5L / 6F)</option>
-        </select>
-      </div>
-
-      <div class="form-group" v-if="gameType === 'werewolf'">
-        <label>Discussion Rounds</label>
-        <select v-model.number="discussionRounds">
-          <option :value="1">1 round (fast)</option>
-          <option :value="2">2 rounds</option>
-          <option :value="3">3 rounds (benchmark)</option>
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label>
-          <input type="checkbox" v-model="enableThoughts" />
-          Private thoughts (players reason internally before speaking - costs more tokens)
-        </label>
-      </div>
-    </div>
-
-    <button
-      class="btn-primary btn-large"
-      :disabled="starting"
-      @click="launchGame"
-    >
-      {{ starting ? 'Starting...' : 'Start Game' }}
-    </button>
-
-    <div class="battle-section">
-      <h2>Battle Mode</h2>
-      <p class="battle-desc">Launch multiple games with alternating roles between two models.</p>
-
-      <div class="battle-config">
+        <template v-if="wolf">
+          <div class="form-group" v-if="[9,12].includes(playerCount)">
+            <label for="variant">身份板型</label>
+            <select id="variant" v-model="variant">
+              <option value="standard">标准局</option>
+              <option v-if="playerCount===9" value="guard">守卫局 · 守卫替换一名平民</option>
+              <option v-else value="king">狼王守卫局 · 狼王替换一名狼人</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="antidote">女巫自救</label>
+            <select id="antidote" v-model="witchSelf">
+              <option value="first">仅首夜可自救</option>
+              <option value="never">全程不可自救</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="election">警长竞选</label>
+            <select id="election" v-model="electMayor">
+              <option :value="null">按人数（8 人起开启）</option>
+              <option :value="true">开启</option>
+              <option :value="false">关闭</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="pace">每局请求最小间隔</label>
+            <select id="pace" v-model.number="intervalMs">
+              <option :value="0">连续调用</option>
+              <option :value="4200">4.2 秒（约 14 次／分钟）</option>
+              <option :value="6500">6.5 秒（约 9 次／分钟）</option>
+              <option :value="13000">13 秒（约 4 次／分钟）</option>
+            </select>
+          </div>
+          <div class="roster">
+            <p>{{ composition }}</p>
+            <h3>模型入座 · 身份盲抽</h3>
+            <p>开局后随机发牌，座号与模型固定。每位玩家独立接收信息。</p>
+            <label class="repeat-choice"><input type="checkbox" v-model="reuse" /> 允许多个座位使用同一模型</label>
+            <div class="seat-list">
+              <label v-for="(_, i) in playerCount" :key="i" class="form-group">
+                <span>{{ i + 1 }} 号</span>
+                <select :value="seatModels[i]" @change="assignSeat(i, $event.target.value)" :aria-label="(i+1)+' 号模型'">
+                  <option value="" disabled>请选择模型</option>
+                  <option v-for="m in availableModels" :key="m.value" :value="m.value">{{ m.label }}</option>
+                </select>
+              </label>
+            </div>
+            <p v-if="!ready" class="battle-warn">请为所有座位选择模型。可用模型不足时，可开启模型复用或在设置中添加模型。</p>
+          </div>
+        </template>
+        <template v-else>
         <div class="form-group">
-          <label>Number of games</label>
-          <div class="battle-count">
-            <button v-for="n in [2, 4, 10, 20]" :key="n"
-              class="count-btn" :class="{ active: battleCount === n }"
-              @click="battleCount = n"
-            >{{ n }}</button>
-            <input type="number" v-model.number="battleCount" min="2" max="50" step="2" class="count-input" />
+          <label>{{ factionLabels.good }} 模型</label>
+          <select v-model="modelGood">
+            <option v-for="m in availableModels" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label>{{ factionLabels.evil }} 模型</label>
+          <select v-model="modelEvil">
+            <option v-for="m in availableModels" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+        </div>
+
+        </template>
+        <div class="form-group" v-if="gameType === 'secret-dictator'">
+          <label>身份称谓</label>
+          <select v-model="termsKey">
+            <option value="neutral">中性（独裁者）</option>
+            <option value="original">原版（独裁者）</option>
+            <option value="fantasy">奇幻（暗影领主）</option>
+          </select>
+        </div>
+
+        <div class="form-group" v-if="gameType === 'secret-dictator'">
+          <label>对局长度</label>
+          <select v-model="gameLength">
+            <option value="short">短局（3 / 4）</option>
+            <option value="medium">中局（4 / 5）</option>
+            <option value="standard">标准局（5 / 6）</option>
+          </select>
+        </div>
+
+        <div class="form-group thoughts-option">
+          <label>
+            <input type="checkbox" v-model="enableThoughts" />
+            私下分析（发言前生成分析，会增加 Token 用量）
+          </label>
+        </div>
+        <button
+          class="btn-primary btn-large"
+          :disabled="starting || !ready"
+          @click="launchGame"
+        >
+          {{ starting ? '启动中…' : '开始游戏' }}
+        </button>
+
+      </section>
+
+      <section class="battle-section">
+        <h2>批量对战</h2>
+        <p v-if="wolf" class="battle-desc">沿用左侧座位模型，每局重新盲抽身份。多局同时运行，请留意服务商共享额度。</p>
+        <p v-else class="battle-desc">两个模型轮换阵营，连续进行多场对局。</p>
+
+        <div class="battle-config">
+          <div class="form-group">
+            <label>局数</label>
+            <div class="battle-count">
+              <button v-for="n in [2, 4, 10, 20]" :key="n"
+                class="count-btn" :class="{ active: battleCount === n }"
+                @click="battleCount = n"
+              >{{ n }}</button>
+              <input type="number" v-model.number="battleCount" min="2" max="50" step="2" class="count-input" />
+            </div>
           </div>
         </div>
-      </div>
 
-      <button
-        class="btn-primary btn-large btn-battle"
-        :disabled="battling || modelGood === modelEvil"
-        @click="launchBattle"
-      >
-        {{ battling ? `Launching... (${battleProgress}/${battleCount})` : `Battle ${battleCount} games` }}
-      </button>
-      <p v-if="modelGood === modelEvil" class="battle-warn">Pick two different models for Battle mode.</p>
+        <button
+          class="btn-primary btn-large btn-battle"
+          :disabled="battling || !ready || (!wolf && modelGood === modelEvil)"
+          @click="launchBattle"
+        >
+          {{ battling ? `启动中… (${battleProgress}/${battleCount})` : `开始 ${battleCount} 局对战` }}
+        </button>
+        <p v-if="!wolf && modelGood === modelEvil" class="battle-warn">批量对战需要选择两个不同的模型。</p>
+      </section>
     </div>
   </div>
 </template>
 
 <script setup>
+import { lineup, roleNames } from '../../../games/werewolf/roles.js'
 import { ref, computed, watch, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { TERMS_PRESETS } from '../utils/constants'
 import { shortModel } from '../utils/format'
 
 const router = useRouter()
 
 const GAME_DEFAULTS = {
-  'secret-dictator': { playerCount: 5, enableThoughts: false, discussionRounds: 1 },
-  'werewolf': { playerCount: 7, enableThoughts: true, discussionRounds: 2 },
-  'two-rooms': { playerCount: 8, enableThoughts: true, discussionRounds: 1 },
-  'undercover': { playerCount: 4, enableThoughts: true, discussionRounds: 1 },
+  'secret-dictator': { playerCount: 5, enableThoughts: false },
+  'werewolf': { playerCount: 7, enableThoughts: true },
+  'two-rooms': { playerCount: 8, enableThoughts: true },
+  'undercover': { playerCount: 4, enableThoughts: true },
 }
 
 const games = [
   {
-    id: 'werewolf', name: 'Werewolf', icon: '\u{1F43A}',
-    desc: 'Classic social deduction. Villagers vs wolves. Seer, Witch, Mayor.',
-    rules: 'Villagers vs Werewolves. Night: wolves pick a victim, Seer inspects a player, Witch can save/kill. Day: discussion, then vote to eliminate. Mayor election on day 1 (breaks ties). Wolves win when they equal or outnumber villagers. Villagers win by eliminating all wolves.',
-    tokenEstimate: '~50-60k tokens per game',
+    id: 'werewolf', name: '狼人杀', icon: '\u{1F43A}',
+    desc: '昼夜交替，在谎言中找出狼人。',
+    rules: '5–12 人身份盲抽。守卫、狼队、女巫、预言家依次行动。首夜后可选警长再公布死讯，警长决定发言方向并持 1.5 票。狼人清空神职或平民获胜，好人清除所有狼人获胜。平票加赛后仍平票则无人出局。',
+    tokenEstimate: '随人数、发言长度和天数变化',
   },
   {
-    id: 'two-rooms', name: 'Two Rooms', icon: '\u{1F4A3}',
-    desc: 'Two teams, two rooms, hostage exchanges. Find the President.',
-    rules: 'Blue vs Red team in 2 rooms over 3 rounds. Blue has a President, Red has a Bomber. Each round: discuss, elect a room leader, leader picks hostages to swap rooms. Players can share cards (verified) or make verbal claims (unverifiable). Red wins if the Bomber ends in the same room as the President.',
-    tokenEstimate: '~100k tokens per game',
+    id: 'two-rooms', name: '两室一弹', icon: '\u{1F4A3}',
+    desc: '两个房间，两支队伍，三轮人质交换。',
+    rules: '蓝队保护总统，红队设法让爆破手接近总统。每轮讨论、选队长并交换人质。展示身份牌可验证，口头声明可能是谎言。三轮后总统和爆破手同房则红队胜。',
+    tokenEstimate: '~100k Tokens／局',
   },
   {
-    id: 'undercover', name: 'Undercover', icon: '\u{1F575}',
-    desc: 'Word-based deduction. Similar words, subtle clues, find the odd one out. 4 players.',
-    rules: 'Each player gets a secret word. Civilians share one word, the Undercover has a similar but different word. Nobody knows their role. Each round: give a clue about your word, discuss who seems off, vote to eliminate. Civilians win by eliminating the Undercover. The Undercover wins by surviving to the final 2.',
-    tokenEstimate: '~15-25k tokens per game',
+    id: 'undercover', name: '谁是卧底', icon: '\u{1F575}',
+    desc: '四人各执一词，找出与众不同的那个人。',
+    rules: '平民拿到相同的词，卧底拿到近义词。所有人都不知道自己的身份。轮流描述后讨论并投票，平民淘汰卧底即胜，卧底活到最后两人即胜。',
+    tokenEstimate: '~15-25k Tokens／局',
   },
   {
-    id: 'secret-dictator', name: 'Secret Dictator', icon: '\u{1F3DB}',
-    desc: 'Hidden roles, policy cards, legislative deception. 5-10 players.',
-    rules: 'Liberals vs Fascists. Each round: a President nominates a Chancellor, all vote. If approved, President draws 3 policy cards, discards 1, Chancellor picks from 2. Liberals win with 5 liberal policies or by executing the Dictator. Fascists win with 6 fascist policies or electing the Dictator as Chancellor after 3+ fascist policies.',
-    tokenEstimate: '~200k tokens per game',
+    id: 'secret-dictator', name: '秘密独裁者', icon: '\u{1F3DB}',
+    desc: '隐藏身份，组阁投票，左右政策走向。',
+    rules: '总统提名总理，全员表决。通过后总统抽三张政策牌弃一张，总理从余牌中执行一张。标准局自由派通过五项政策或处决独裁者获胜，法西斯通过六项政策或在通过三项后让独裁者当选总理获胜。',
+    tokenEstimate: '~200k Tokens／局',
   },
 ]
 
@@ -186,29 +235,74 @@ onMounted(async () => {
 })
 
 const gameLength = ref('standard')
-const discussionRounds = ref(GAME_DEFAULTS['werewolf'].discussionRounds)
+const wolf = computed(() => gameType.value === 'werewolf')
+const variant = ref('standard')
+const electMayor = ref(null)
+const witchSelf = ref('first')
+const intervalMs = ref(0)
+const seatModels = ref([])
+const reuse = ref(false)
+const chosen = computed(() => seatModels.value.slice(0,playerCount.value))
+const ready = computed(() => {
+  if (!wolf.value) return !!modelGood.value && !!modelEvil.value
+  return chosen.value.length === playerCount.value && chosen.value.every(Boolean) &&
+    (reuse.value || new Set(chosen.value).size === playerCount.value)
+})
+const composition = computed(() => {
+  const count = new Map()
+  for (const r of lineup(playerCount.value,variant.value)) count.set(r,(count.get(r) || 0)+1)
+  return [...count].map(([r,n]) => roleNames[r] + ' × ' + n).join('　')
+})
+watch(playerCount, () => { variant.value = 'standard' }, { flush:'sync' })
+watch([playerCount,availableModels,reuse,gameType], () => {
+  if (!wolf.value) return
+  const ids = availableModels.value.map(m => m.value)
+  const used = new Set()
+  seatModels.value = Array.from({length:playerCount.value}, (_,i) => {
+    const old = seatModels.value[i]
+    const canUse = id => ids.includes(id) && (reuse.value || !used.has(id))
+    const value = canUse(old) ? old : ids.find(id => !used.has(id)) || (reuse.value ? ids[0] : '') || ''
+    used.add(value)
+    return value
+  })
+}, { immediate:true })
+
+function assignSeat(index, id) {
+  const previous = seatModels.value.indexOf(id)
+  if (!reuse.value && previous !== -1) seatModels.value[previous] = seatModels.value[index]
+  seatModels.value[index] = id
+}
+
+function wolfSettings() {
+  return { playerModels: chosen.value, variant:variant.value, witchSelf:witchSelf.value,
+    electMayor:electMayor.value ?? playerCount.value >= 8, intervalMs:intervalMs.value }
+}
 const enableThoughts = ref(GAME_DEFAULTS['werewolf'].enableThoughts)
 
 watch(gameType, (type) => {
   const defaults = GAME_DEFAULTS[type] || {}
   playerCount.value = defaults.playerCount ?? 6
   enableThoughts.value = defaults.enableThoughts ?? false
-  discussionRounds.value = defaults.discussionRounds ?? 1
 })
+
+const route = useRoute()
+watch(() => route.query.game, id => {
+  gameType.value = games.some(g => g.id === id) ? id : 'werewolf'
+}, { immediate: true })
 
 const minPlayers = computed(() => {
   if (gameType.value === 'undercover') return 4
   if (gameType.value === 'two-rooms') return 6
   return 5
 })
-const maxPlayers = computed(() => 20)
+const maxPlayers = computed(() => wolf.value ? 12 : 10)
 
 const factionLabels = computed(() => {
   switch (gameType.value) {
-    case 'werewolf': return { good: 'Villager', evil: 'Werewolf' }
-    case 'two-rooms': return { good: 'Blue Team', evil: 'Red Team' }
-    case 'undercover': return { good: 'Civilian', evil: 'Undercover' }
-    default: return { good: 'Liberal', evil: 'Fascist' }
+    case 'werewolf': return { good: '村民', evil: '狼人' }
+    case 'two-rooms': return { good: '蓝队', evil: '红队' }
+    case 'undercover': return { good: '平民', evil: '卧底' }
+    default: return { good: '自由派', evil: '法西斯' }
   }
 })
 const starting = ref(false)
@@ -237,22 +331,19 @@ async function launchGame() {
       body: JSON.stringify({
         gameType: gameType.value,
         playerCount: playerCount.value,
-        modelGood: modelGood.value,
-        modelEvil: modelEvil.value,
+        ...(!wolf.value ? { modelGood: modelGood.value, modelEvil: modelEvil.value } : {}),
         enableThoughts: enableThoughts.value,
         ...(gameType.value === 'secret-dictator' ? {
           winPolicies: WIN_POLICIES[gameLength.value],
           terms,
         } : {}),
-        ...(gameType.value === 'werewolf' ? {
-          discussionRounds: discussionRounds.value,
-        } : {}),
+        ...(wolf.value ? wolfSettings() : {}),
       }),
     })
 
     if (!response.ok) {
       const err = await response.json().catch(() => ({}))
-      alert(err.error || 'Failed to start game')
+      alert(err.error || '开局失败')
       return
     }
 
@@ -276,23 +367,20 @@ async function launchBattle() {
       body: JSON.stringify({
         gameType: gameType.value,
         playerCount: playerCount.value,
-        modelA: modelGood.value,
-        modelB: modelEvil.value,
+        ...(!wolf.value ? { modelA: modelGood.value, modelB: modelEvil.value } : {}),
         count: battleCount.value,
         enableThoughts: enableThoughts.value,
         ...(gameType.value === 'secret-dictator' ? {
           winPolicies: WIN_POLICIES[gameLength.value],
           terms: TERMS_PRESETS[termsKey.value],
         } : {}),
-        ...(gameType.value === 'werewolf' ? {
-          discussionRounds: discussionRounds.value,
-        } : {}),
+        ...(wolf.value ? wolfSettings() : {}),
       }),
     })
 
     if (!response.ok) {
       const err = await response.json().catch(() => ({}))
-      alert(err.error || 'Failed to start battle')
+      alert(err.error || '对战启动失败')
       return
     }
 
@@ -308,6 +396,58 @@ async function launchBattle() {
 </script>
 
 <style scoped>
+.roster { grid-column:1/-1; display:grid; gap:12px; min-width:0; }
+.roster p,.repeat-choice {font-size:14px;color:var(--text2);line-height:1.7}
+.roster p:first-child {color:var(--accent);border-block:1px solid var(--border);padding:12px 0}
+.roster .battle-warn {color:var(--warning)}
+.seat-list {display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr))}
+.seat-list span {font-family:var(--mono);color:var(--accent)}
+.roster h3 {font-size:17px}
+
+.match-setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(320px, 1fr);
+  gap: 22px;
+  margin: 24px 4px 32px;
+}
+.match-setup > section {
+  min-width: 0;
+  padding: clamp(20px, 2.5vw, 32px);
+  margin: 0;
+}
+.match-setup h2 { font-size: 1.15rem; margin: 0; }
+.options-stack {
+  max-width: none;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  align-content: start;
+}
+.options-stack > :is(h2, .player-count, .thoughts-option, button) { grid-column: 1 / -1; }
+.match-setup .form-group { min-width: 0; gap: 9px; }
+.match-setup .form-group label { font-size: 14px; }
+.match-setup .form-group select { width: 100%; min-width: 0; padding: 11px; }
+.match-setup .player-count input { width: 100%; margin: 4px 0; padding: 0; }
+.thoughts-option input { vertical-align: middle; margin-right: 5px; }
+.match-setup .battle-desc { margin: 10px 0 22px; line-height: 1.7; }
+.match-setup .battle-count { flex-wrap: wrap; gap: 8px; }
+.match-setup .battle-count > * { min-height: 38px; flex: 1 0 38px; }
+.match-setup .count-btn.active { color: var(--bg); }
+.match-setup .count-input { min-width: 60px; }
+.match-setup .btn-large { justify-self: start; min-height: 46px; }
+.match-setup .btn-battle { margin-top: 24px; background: var(--accent) !important; }
+.match-setup .battle-warn { margin-top: 14px; }
+@media (max-width: 880px) {
+  .match-setup { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .match-setup { margin-inline: 0; gap: 16px; }
+  .match-setup > section { padding: 18px; }
+  .options-stack { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .match-setup .btn-large { width: 100%; }
+  .match-setup .count-btn { padding-inline: 6px; }
+}
+
 .game-card-wrap {
   position: relative;
   flex: 1;
