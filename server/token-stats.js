@@ -31,6 +31,7 @@ const PRICING = {
 
 function findPricing(model) {
   if (PRICING[model]) return PRICING[model];
+  model = model.replace(/^[^/]+\//, '');
   // Try prefix match (e.g. "grok-4.20-beta-0309-non-reasoning" → "grok-4.20")
   const keys = Object.keys(PRICING).sort((a, b) => b.length - a.length);
   for (const k of keys) {

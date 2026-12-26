@@ -1,3 +1,7 @@
+import { outputLimit } from './prompts.js'
+import { stopGame, getGameControl } from '../../core/game-runner.js'
+import { askLLMSession } from '../../core/llm-client.js'
+import { getGameSessions, clearGameSessions } from '../../core/session-manager.js'
 import { decide as requestDecision } from './prompts.js'
 import {setKeyLookup} from '../../core/llm-client.js'
 import * as ww from './index.js'
@@ -115,7 +119,7 @@ test('同模型复用也隔离每个座位的密谈与查验',async t=>{
   t.mock.method(globalThis,'fetch',async (_,options)=>{
     const body=JSON.parse(options.body)
     calls.push(body)
-    return Response.json({choices:[{message:{content:JSON.stringify({action:'pass',message:'隐藏的狼队消息'})}}]})
+    return Response.json({choices:[{message:{content:JSON.stringify({action:calls.length===4?'inspect':'pass',target:calls.length===4?1:0,message:'隐藏的狼队消息'})}}]})
   })
   const g=fixture(7)
   for (const p of g.players) p.model='same'
@@ -209,7 +213,7 @@ test('警长选择逆序发言并最后发言，警下才有选举票', async ()
 test('次夜死亡无遗言，非法目标不会误伤其他座位', async () => {
   const g = fixture(7,(game,i,t)=>{
     if(t.kind==='wolf') return {action:'kill', target:game.round===1 ? 99 : 7}
-    if(t.kind==='vote') return {action:'vote', target:i+1}
+    if(t.kind==='vote') return {action:'pass'}
     return {action:'pass'}
   })
   await step(g)
@@ -290,10 +294,9 @@ test('无有效发言和投票时达到上限后平局，模型异常时留下�
   assert.equal(quiet.winner,'draw')
   assert.equal(quiet.winReason,'max_rounds')
   t.mock.method(console, 'error', () => {})
-  const failed = await runGame(ww, {playerCount:5,decide:()=>{throw new Error('模拟不可用')}})
-  assert.equal(failed.errorStatus,true)
-  assert.equal(failed.winReason,'llm_error')
-  assert(failed.log.some(e=>e.type==='error'))
+  const failed = await runGame(ww, {playerCount:5,maxRounds:1,decide:()=>{throw new Error('模拟不可用')}})
+  assert.equal(failed.winReason,'max_rounds')
+  assert(failed.log.some(e=>e.type==='model_pass'))
 })
 
 test('十种牌组共一千局：逐阶段核对公布的死讯、存活警长和终局胜负', async () => {
@@ -410,7 +413,7 @@ test('恰好达上限、超过旧禁言线和简短发言保持原文',async () 
   assert(!g.log.some(e=>e.type==='thought'))
 })
 
-test('模拟模型收到对应场景上限、发言风格和私下计划要求，限时仅用于发言', async t => {
+test('模拟模型收到对应场景上限、发言风格和私下计划要求，全部调用限时90秒', async t => {
   setKeyLookup(()=>({api_key:'mock',base_url:'https://unit.invalid'}),()=> 'openai')
   t.after(()=>setKeyLookup(null,null))
   const timeouts = []
@@ -422,7 +425,7 @@ test('模拟模型收到对应场景上限、发言风格和私下计划要求�
   t.mock.method(globalThis,'fetch',async (_,opts)=>{
     const payload=JSON.parse(opts.body)
     requests.push(payload.messages.at(-1).content)
-    return Response.json({choices:[{message:{content:'{"action":"pass"}'}}]})
+    return Response.json({choices:[{message:{content:payload.messages.at(-1).content.includes('投X号') ? '{"action":"vote","target":2}' : '{"action":"speak","message":"我过。"}'}}]})
   })
   const game = fixture(7)
   game.enableThoughts = true
@@ -436,7 +439,7 @@ test('模拟模型收到对应场景上限、发言风格和私下计划要求�
     else assert(prompt.includes('警徽流') && prompt.includes('AI腔'))
     if (kind==='discussion') assert(prompt.includes('投票意向'))
   }
-  assert.deepEqual(timeouts,[60000,60000,60000,60000])
+  assert.deepEqual(timeouts,Array(6).fill(90000))
 })
 
 test('按座位使用模型显示名，重名按座号区分，独立保留调用编号', async () => {
@@ -464,4 +467,321 @@ test('狼人杀用品牌简称，同品牌不同版本按座号区分', () => {
     'Chat GPT','Grok · 2号','DeepSeek','Claude','Gemini','Kimi','GLM','豆包','Qwen','Grok · 10号',
   ])
   assert.deepEqual(g.players.map(p=>p.model), playerModels)
+})
+
+test('夜刀带走最后一民且女巫同夜毒死最后一狼，先判清狼', async () => {
+  const g = fixture(5, () => ({action:'pass'}))
+  g.players[3].alive = false
+  g.pending = rules.resolveNight(g,{target:4,poison:0})
+  g.phase = 'day'
+  await step(g)
+  assert.equal(g.winner,'villager')
+  assert(!g.players[0].alive && !g.players[4].alive)
+})
+
+test('毒掉最后一民、猎人开枪带走最后一狼，技能先于胜负', async () => {
+  const g = fixture(7,(_,i,t)=>t.kind === 'shoot' ? {action:'shoot',target:1} : {action:'pass'})
+  g.players[1].alive = false
+  g.players[5].alive = false
+  g.pending = rules.resolveNight(g,{target:4,poison:6})
+  g.phase = 'day'
+  await step(g)
+  assert.equal(g.winner,'villager')
+  assert(g.log.some(e=>e.type==='hunter_shot' && e.target===g.players[0].name))
+})
+
+test('女巫不能毒自己，空刀与守中使用相同提示', async () => {
+  const clues = []
+  for (const hit of [false,true]) {
+    const g = fixture(10, (_,i,t)=>{
+      if (t.kind==='guard') return {action:'guard',target:10}
+      if (t.kind==='wolf' && hit) return {action:'kill',target:10}
+      if (t.kind==='witch') {
+        clues.push(t.prompt)
+        assert(!t.targets.includes(i))
+        return {action:'poison', target:i+1}
+      }
+      return {action:'pass'}
+    })
+    assert.throws(()=>rules.resolveNight(g,{poison:4}))
+    await step(g)
+    assert.equal(g.poison,true)
+    assert.equal(g.pending.length,0)
+  }
+  assert.equal(clues.length,2)
+  assert.equal(clues[0],clues[1])
+  assert(clues[0].includes('没有可救目标'))
+})
+
+test('三人全平票互投且可自投，再次全平必定放逐一人',async () => {
+  const g = fixture(5,(_,i,t)=>{
+    if (t.kind==='vote') {
+      assert(t.targets.includes(i))
+      return {action:'vote',target:i+1}
+    }
+    return {action:'pass'}
+  })
+  g.players[2].alive = g.players[4].alive = false
+  g.phase = 'day'
+  await step(g)
+  assert.equal(g.log.filter(e=>e.type==='vote').length,6)
+  assert.equal(g.log.filter(e=>e.type==='elimination').length,1)
+  assert.equal(g.winner,'villager')
+})
+
+test('全体候选人演讲结束后统一确认退水，退水者也有选票',async () => {
+  const g = fixture(8,(game,i,t)=>{
+    if (t.kind==='mayor_candidacy' && i < 3) return {action:'run'}
+    if (t.kind==='campaign') return {action:'speak',message:'我争取警徽。'}
+    if (t.kind==='withdrawal') {
+      assert.equal(game.log.filter(e=>e.type==='campaign').length,3)
+      assert(!game.log.some(e=>e.type==='withdrawal'))
+      return {action:i===2?'withdraw':'stay'}
+    }
+    if (t.kind==='mayor_vote') {
+      assert(t.targets.every(j=>j<2))
+      return {action:'vote',target:2}
+    }
+    return {action:'pass'}
+  })
+  await step(g)
+  await step(g)
+  assert.equal(g.mayor,1)
+  assert.equal(g.log.filter(e=>e.type==='withdrawal').length,3)
+  assert.equal(g.log.filter(e=>e.type==='mayor_vote').length,6)
+})
+
+function mockChat(t, fetch) {
+  setKeyLookup(()=>({api_key:'mock',base_url:'https://unit.invalid'}),()=> 'openai')
+  t.after(()=>setKeyLookup(null,null))
+  t.mock.method(globalThis,'fetch',fetch)
+}
+
+function result(content, input = 20, output = 5) {
+  return Response.json({
+    choices:[{message:{content}}],usage:{prompt_tokens:input,completion_tokens:output}
+  })
+}
+
+test('非法 JSON 和非法目标都带原因重试，失败尝试计费且不污染后续会话', async t=>{
+  const calls = []
+  const replies = ['无效', '{"action":"vote","target":1}', '{"action":"vote","target":9}', '{"action":"vote","target":2}']
+  mockChat(t,(_,opts)=>{
+    const payload = JSON.parse(opts.body)
+    calls.push(payload)
+    return result(replies.shift())
+  })
+  const g = fixture(5)
+  const task = {kind:'vote',actions:['vote','pass'],targets:[0,1],prompt:'投票'}
+  const first = await requestDecision(g,0,task)
+  const second = await requestDecision(g,0,task)
+  assert.equal(first.target,1)
+  assert.equal(second.target,2)
+  assert.match(calls[1].messages.at(-1).content,/JSON/)
+  assert.match(calls[3].messages.at(-1).content,/target.*不合法/)
+  assert.deepEqual(calls.map(req=>req.messages.length),[2,2,4,4])
+  const saved = Object.values(getGameSessions(g.id))[0]
+  assert.equal(saved.tokens.calls,4)
+  assert.equal(saved.messages.length,4)
+  clearGameSessions(g.id)
+})
+
+test('挂起的请求每次90秒，两次超时后跳过该座位，下一座位仍可结束游戏', async t=>{
+  const signals = []
+  t.mock.method(AbortSignal,'timeout',ms=>{
+    assert.equal(ms,90000)
+    const c = new AbortController()
+    setImmediate(()=>c.abort(new DOMException('timeout','TimeoutError')))
+    return c.signal
+  })
+  let seat = 0
+  mockChat(t,(_,opts)=>{
+    signals.push(opts.signal)
+    return new Promise(()=>{})
+  })
+  const g = await runGame(ww,{playerCount:5,decide:async (game,i,task)=>{
+    if (!seat) {
+      seat = i+1
+      return requestDecision(game,i,task)
+    }
+    if (task.kind==='vote') return {action:'vote',target:seat}
+    return {action:'pass'}
+  }})
+  assert.equal(signals.length,2)
+  assert(signals.every(signal=>signal.aborted))
+  assert.equal(g.winner,'villager')
+  assert.equal(g.log.filter(e=>e.type==='model_pass').length,1)
+})
+
+test('stopGame 立即取消在途请求并执行一次服务清理', async t=>{
+  let notify
+  const started = new Promise(r=>{notify=r})
+  let stopped = 0
+  let gameId
+  mockChat(t,(_,opts)=>{
+    notify(opts.signal)
+    return new Promise(()=>{})
+  })
+  const running = runGame(ww,{playerCount:5,onGameRef:g=>{gameId=g.id},onStop:()=>stopped++})
+  const signal = await started
+  stopGame(gameId)
+  assert(signal.aborted)
+  const g = await running
+  assert.equal(stopped,1)
+  assert.equal(g.winReason,'stopped_by_user')
+  assert(!getGameControl(gameId))
+  assert(!g.log.some(e=>e.type==='model_pass'))
+})
+
+test('预算按请求累计，80%只警告一次，到上限不再请求', async t=>{
+  let calls = 0
+  mockChat(t,()=>{ calls++; return result('{"action":"pass"}',15,5) })
+  const events = []
+  const g = await runGame(ww,{playerCount:9,tokenBudget:100,onEvent:e=>events.push(e)})
+  assert.equal(calls,5)
+  assert.equal(g.winReason,'token_budget')
+  assert.equal(events.filter(e=>e.type==='budget_warning').length,1)
+  assert.equal(events.find(e=>e.type==='budget_warning').used,80)
+  assert.equal(events.at(-1).tokensUsed,100)
+  assert(g.log.some(e=>e.type==='budget_exceeded'))
+})
+
+test('9人模拟局跑满15轮，旧记录只保留本座位摘要', async t=>{
+  let maxMessages = 0
+  mockChat(t,(_,opts)=>{
+    const req = JSON.parse(opts.body)
+    maxMessages = Math.max(maxMessages,req.messages.length)
+    const action = req.messages.at(-1).content.includes('action 可选：inspect') ? 'inspect' : 'pass'
+    const target = Number(req.messages[0].content.match(/(\d+) 号/)[1])===1 ? 2 : 1
+    return result(JSON.stringify({action,target:action==='pass'?0:target}),10,8)
+  })
+  const g = await runGame(ww,{playerCount:9,historyRounds:2})
+  assert.equal(g.round,15)
+  assert.equal(g.winReason,'max_rounds')
+  assert(!g.log.some(e=>e.type==='model_pass'))
+  assert.equal(g.log.filter(e=>e.type==='dawn').length,15)
+  assert(maxMessages <= 17)
+  assert(Object.values(g.sessions).every(s=>s.summary.length && s.messages.length<=16))
+})
+
+
+test('按渠道模型 ID 分配推理输出空间，普通版本仍是 2048',()=>{
+  for(const id of ['openai/gpt-6.2-sol','xai/grok-4.3-reasoning','custom-one/deepseek-v4','anthropic/claude-sonnet-5-6']){
+    assert(outputLimit(id)>=4096)
+  }
+  for(const id of ['gemini-3.5-flash','xai/grok-4.3-non-reasoning','doubao-lite']){
+    assert.equal(outputLimit(id),2048)
+  }
+})
+
+test('预设自爆目标当夜出局，回放明确记录计划失效', async ()=>{
+  const g=fixture(7,(_,i,t)=>{
+    if(t.kind==='wolf') return {action:'kill',target:7,explodeAfter:7}
+    return {action:'pass'}
+  })
+  await step(g)
+  await step(g)
+  assert(g.log.some(e=>e.type==='explosion_expired' && e.message.includes('出局')))
+  assert(!g.log.some(e=>e.type==='explosion'))
+})
+
+test('狼人投票阶段不能悄悄设置发言后自爆',async ()=>{
+  const g=fixture(7,(_,i,t)=>{
+    if(t.kind==='vote' && i===0) {
+      assert.equal(t.canPlan,false)
+      return {action:'pass',explodeAfter:3}
+    }
+    return {action:'pass'}
+  })
+  await step(g)
+  await step(g)
+  assert(g.log.some(e=>e.type==='explosion_expired'))
+  assert.equal(g.interrupts.size,0)
+})
+
+
+test('死亡名单中的警长猎人不能射击或移交给同夜已经死亡的座位',async ()=>{
+  const checked=[]
+  const g=fixture(8,(game,i,t)=>{
+    if(t.kind==='shoot' || t.kind==='badge') {
+      assert(!game.players[5].alive && !game.players[7].alive)
+      assert(!t.targets.includes(5) && !t.targets.includes(7))
+      checked.push(t.kind)
+    }
+    if(t.kind==='shoot') return {action:'shoot',target:1}
+    if(t.kind==='badge') {
+      assert(!t.targets.includes(0))
+      return {action:'give',target:4}
+    }
+    return {action:'pass'}
+  })
+  g.mayor=5
+  g.electMayor=false
+  g.pending=rules.resolveNight(g,{target:5,poison:7})
+  g.phase='day'
+  await step(g)
+  assert.deepEqual(checked,['shoot','badge'])
+  assert.equal(g.mayor,3)
+  assert(!g.players[0].alive)
+})
+
+test('两次解析失败后使用 pass 并清空待收记录，下一动作不重复发送', async t=>{
+  const requests=[]
+  mockChat(t,(_,opts)=>{
+    requests.push(JSON.parse(opts.body).messages.at(-1).content)
+    return result('not json')
+  })
+  const g=fixture(5)
+  const actor=g.players[0]
+  actor.inbox.push('私有狼队信息')
+  g.history.push('一段已发送的发言')
+  const task={kind:'wolf',actions:['kill','pass'],targets:[3,4],prompt:'请选择'}
+  await assert.rejects(requestDecision(g,0,task))
+  assert.equal(actor.inbox.length,0)
+  assert.equal(actor.seen,1)
+  await assert.rejects(requestDecision(g,0,task))
+  assert.equal(requests.length,4)
+  assert(requests[0].includes('私有狼队信息'))
+  assert(!requests[2].includes('私有狼队信息') && !requests[2].includes('一段已发送的发言'))
+  clearGameSessions(g.id)
+})
+
+
+test('接口只给推理没有正文时，即使推理能解析也是空回复，纠正一次后再行动',async t=>{
+  let calls=0
+  mockChat(t,(_,opts)=>{
+    calls++
+    if (calls===1) return Response.json({choices:[{message:{content:'',reasoning_content:'{"action":"vote","target":1}'}}]})
+    assert(JSON.parse(opts.body).messages.at(-1).content.includes('正文'))
+    return result('{"action":"vote","target":2}')
+  })
+  const g=fixture(5)
+  const reply=await requestDecision(g,0,{kind:'vote', actions:['vote','pass'],targets:[0,1],prompt:'投票'})
+  assert.equal(calls,2)
+  assert.equal(reply.target,2)
+  clearGameSessions(g.id)
+})
+
+test('收到超出预算的无效回复时立即停止，不再消耗第二次重试',async t=>{
+  let calls=0
+  mockChat(t,()=>{calls++;return result('bad',110,30)})
+  const g=await runGame(ww,{playerCount:5,tokenBudget:100})
+  assert.equal(calls,1)
+  assert.equal(g.winReason,'token_budget')
+  assert.equal(g.tokenUsage.calls,1)
+  assert.equal(g.tokenUsage.input+g.tokenUsage.output,140)
+})
+
+test('退水阶段所有候选人退水则无人当选，直接进入天亮结算',async ()=>{
+  const g=fixture(8,(_,i,t)=>{
+    if(t.kind==='mayor_candidacy' && i<3) return {action:'run'}
+    if(t.kind==='withdrawal') return {action:'withdraw'}
+    return {action:'pass'}
+  })
+  await step(g)
+  await step(g)
+  assert.equal(g.mayor,null)
+  assert.equal(g.log.filter(e=>e.type==='withdrawal').length,3)
+  assert(!g.log.some(e=>e.type==='mayor_vote'))
+  assert(g.log.some(e=>e.type==='dawn'))
 })

@@ -495,6 +495,17 @@ export function deleteUnfinishedGames() {
   return result.changes;
 }
 
+// An older replay may contain just the model name. Only route an unqualified
+// ID when it uniquely identifies one provider.
+export function resolveModel(id) {
+  const db = getDb();
+  const exact = db.prepare('SELECT provider_id, model_id FROM models WHERE id = ?').get(id);
+  if (exact) return exact;
+  const matches = db.prepare('SELECT provider_id, model_id FROM models WHERE model_id = ? LIMIT 2').all(id);
+  if (matches.length > 1) throw new Error('模型编号对应多个服务商，请按服务商重新选择。');
+  return matches[0];
+}
+
 export function providerForModel(id) {
-  return getDb().prepare('SELECT provider_id FROM models WHERE model_id = ?').get(id)?.provider_id;
+  return resolveModel(id)?.provider_id;
 }

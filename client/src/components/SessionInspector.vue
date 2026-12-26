@@ -13,6 +13,11 @@
         <pre class="message-content">{{ session.systemPrompt }}</pre>
       </div>
 
+      <div v-if="session.summary?.length" class="message system">
+        <div class="message-label">更早轮次摘要 · 仅此座位可见</div>
+        <pre v-for="note in session.summary" :key="note.round" class="message-content">第 {{ note.round }} 轮 {{ note.text }}</pre>
+      </div>
+
       <!-- Conversation -->
       <div
         v-for="(msg, i) in session.messages"

@@ -10,13 +10,13 @@ import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import * as db from './db.js';
 import { runGame, pauseGame, resumeGame, stopGame, listRunningGames } from '../core/game-runner.js';
-import { getTokenUsage, setKeyLookup } from '../core/llm-client.js';
+import { invalidateProvider, setKeyLookup } from '../core/llm-client.js';
 import { getGameSessions } from '../core/session-manager.js';
 import * as elo from './elo.js';
 import { getTokenStats, getTokenGameTypes } from './token-stats.js';
 
 // Wire DB key lookup into LLM client
-setKeyLookup((providerId) => db.getProviderWithKey(providerId), db.providerForModel);
+setKeyLookup((providerId) => db.getProviderWithKey(providerId), db.resolveModel);
 
 // Game plugins
 import * as secretDictator from '../games/secret-dictator/index.js';
@@ -230,12 +230,20 @@ api.get('/games/:id/stream', (req, res) => {
 function wolfConfig(body) {
   if (body.gameType !== 'werewolf') return {}
   const { playerCount = 7, playerModels, variant, witchSelf, electMayor, intervalMs, names } = body
-  const config = { playerModels, variant, witchSelf, electMayor, intervalMs }
+  const config = { playerModels, variant, witchSelf, electMayor, intervalMs,
+    tokenBudget: body.tokenBudget ?? 500000, historyRounds: body.historyRounds ?? 3 }
   werewolf.validateOptions({ ...config, playerCount, names })
   if (playerModels) {
-    const labels = new Map(db.listEnabledModels().map(m => [m.model_id, m.display_name]))
-    if (playerModels.some(id => !labels.has(id))) throw new Error('座位中存在未启用或未配置的模型，请刷新后重新选择。')
-    config.modelLabels = playerModels.map(id => labels.get(id))
+    const enabled = db.listEnabledModels()
+    const selected = playerModels.map(id => {
+      const exact = enabled.find(m => m.id === id)
+      if (exact) return exact
+      const matches = enabled.filter(m => m.model_id === id)
+      if (matches.length !== 1) throw new Error('模型未启用或编号对应多个渠道，请刷新后重新选择。')
+      return matches[0]
+    })
+    config.playerModels = selected.map(m => m.id)
+    config.modelLabels = selected.map(m => m.display_name)
   }
   return config
 }
@@ -312,6 +320,10 @@ api.post('/games/run', async (req, res) => {
     winPolicies,
     discussionRounds,
     ...wolfOptions,
+    onStop: () => {
+      clearInterval(saveInterval);
+      if (gameRef) activeGames.delete(gameRef.id);
+    },
     onEvent: (event) => {
       // Capture gameId from game_start
       if (event.type === 'game_start' && event.gameId) {
@@ -359,7 +371,7 @@ api.post('/games/run', async (req, res) => {
   gamePromise.then(game => {
     clearInterval(saveInterval);
     db.saveGame(game);
-    const tokens = getTokenUsage(game.id);
+    const tokens = game.tokenUsage;
     const doneData = {
       id: game.id,
       status: game.errorStatus ? 'error' : 'finished',
@@ -381,14 +393,15 @@ api.post('/games/run', async (req, res) => {
     emitter.emit('done', doneData);
 
     // Clean up after 5 minutes (let late joiners catch up)
-    setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000);
+    if (activeGames.has(game.id)) setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
   }).catch(err => {
     clearInterval(saveInterval);
     if (gameRef) db.saveGame(gameRef);
 
-    emitter.emit('error', { error: err.message });
+    activeGame.finished = true;
+    if (emitter.listenerCount('error')) emitter.emit('error', { error: err.message });
     if (gameId) {
-      setTimeout(() => activeGames.delete(gameId), 60 * 1000);
+      activeGames.delete(gameId);
     }
   });
 });
@@ -466,6 +479,10 @@ api.post('/games/battle', async (req, res) => {
       winPolicies,
       discussionRounds,
       ...wolfOptions,
+      onStop: () => {
+        clearInterval(saveInterval);
+        if (gameRef) activeGames.delete(gameRef.id);
+      },
       onEvent: (event) => {
         if (event.type === 'game_start' && event.gameId) {
           activeGames.set(event.gameId, activeGame);
@@ -496,7 +513,7 @@ api.post('/games/battle', async (req, res) => {
     gamePromise.then(game => {
       clearInterval(saveInterval);
       db.saveGame(game);
-      const tokens = getTokenUsage(game.id);
+      const tokens = game.tokenUsage;
       const doneData = {
         id: game.id,
         status: game.errorStatus ? 'error' : 'finished',
@@ -515,12 +532,13 @@ api.post('/games/battle', async (req, res) => {
       activeGame.finished = true;
       activeGame.doneData = doneData;
       emitter.emit('done', doneData);
-      setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000);
+      if (activeGames.has(game.id)) setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
     }).catch(err => {
       clearInterval(saveInterval);
       if (gameRef) db.saveGame(gameRef);
-      emitter.emit('error', { error: err.message });
-      if (gameRef?.id) setTimeout(() => activeGames.delete(gameRef.id), 60 * 1000);
+      activeGame.finished = true;
+      if (emitter.listenerCount('error')) emitter.emit('error', { error: err.message });
+      if (gameRef?.id) activeGames.delete(gameRef.id);
     });
   }
 
@@ -622,6 +640,7 @@ api.get('/providers', (req, res) => {
 api.put('/providers/:id', (req, res) => {
   const { api_key, enabled, base_url } = req.body;
   db.updateProvider(req.params.id, { api_key, enabled, base_url });
+  invalidateProvider(req.params.id);
   res.json({ ok: true });
 });
 
@@ -630,7 +649,7 @@ api.delete('/models/:id', (req, res) => {
   const model = db.getDb().prepare('SELECT model_id FROM models WHERE id = ?').get(id);
   if (!model) return res.status(404).json({ error: '该模型已删除，请刷新列表。' });
   for (const game of activeGames.values()) {
-    if (!game.finished && game.gameRef?.players.some(p => p.model === model.model_id)) {
+    if (!game.finished && game.gameRef?.players.some(p => p.model === id || p.model === model.model_id)) {
       return res.status(409).json({ error: '该模型正在对局中，请在对局结束后删除。' });
     }
   }
@@ -655,7 +674,7 @@ api.post('/models', (req, res) => {
     return res.status(400).json({ error: '请检查服务商和模型编号' });
   }
   const conn = db.getDb();
-  if (db.providerForModel(model)) return res.status(409).json({ error: '模型编号已存在，请使用不同的编号' });
+  if (conn.prepare('SELECT 1 FROM models WHERE provider_id = ? AND model_id = ?').get(provider,model)) return res.status(409).json({ error: '模型编号已存在，请使用不同的编号' });
   if (!db.getProviderWithKey(provider)) {
     if (!provider.startsWith('custom-') || !URL.canParse(url) || !/^https?:\/\//.test(url)) {
       return res.status(400).json({ error: '请填写有效的接口地址' });
@@ -672,10 +691,10 @@ api.post('/models', (req, res) => {
 api.post('/models/test', async (req, res) => {
   const { modelId } = req.body || {};
   if (typeof modelId !== 'string' || !modelId.trim()) return res.status(400).json({ error: '请填写模型编号' });
-  if (!db.providerForModel(modelId)) {
+  if (!db.getDb().prepare('SELECT 1 FROM models WHERE id = ? OR model_id = ?').get(modelId,modelId)) {
     return res.status(404).json({ error: '模型已移除，请刷新设置页。' });
   }
-  const { askLLM } = await import('../core/llm-client.js');
+  const { askLLM, clearTokenUsage } = await import('../core/llm-client.js');
   const question = '晴天的天空是什么颜色？请只回答颜色。';
   try {
     const answer = await askLLM({
@@ -685,7 +704,7 @@ api.post('/models/test', async (req, res) => {
       userPrompt: question,
       playerName: 'Test',
       maxTokens: 1024,
-      retries: 0,
+      retries: 1,
     });
     if (!answer?.trim()) {
       return res.json({ ok: false, question, error: '模型未返回有效文本，请检查模型是否支持对话。' });
@@ -709,6 +728,8 @@ api.post('/models/test', async (req, res) => {
     else if (/401|403|API key|密钥/i.test(message)) error = '请检查服务商密钥和模型访问权限。';
     else if (/404|model_not_found/.test(message)) error = '找不到模型，请核对模型 ID 和接口地址。';
     res.json({ ok: false, question, error });
+  } finally {
+    clearTokenUsage('_test_');
   }
 });
 

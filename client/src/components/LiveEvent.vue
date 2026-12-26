@@ -198,6 +198,12 @@ const content = computed(() => {
       return `<span class="live-label live-fascist">狼队密谈</span> ${pname(e.player)}: ${strip(e.message)}`
 
     // Werewolf events
+    case 'withdrawal':
+    case 'model_pass':
+    case 'explosion_expired':
+    case 'budget_exceeded':
+    case 'budget_warning':
+      return `<span class="live-label">主持提示</span> ${esc(e.message)}`
     case 'campaign':
     case 'pk':
     case 'last_words':

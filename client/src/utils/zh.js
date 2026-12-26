@@ -18,6 +18,7 @@ const labels = {
   bomber_with_president: '爆破手与总统同房', president_safe: '总统安全',
   dictator_elected: '独裁者当选总理', dictator_killed: '独裁者被处决',
   liberal_policies: '自由派政策达标', fascist_policies: '法西斯政策达标',
+  token_budget: '达到本局 Token 预算上限',
   max_rounds: '达到轮次上限', stopped_by_user: '手动停止', llm_error: '模型调用失败',
   running: '进行中', paused: '已暂停', finished: '已结束', error: '错误'
 }

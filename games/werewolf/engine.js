@@ -13,6 +13,8 @@ export function validateOptions(options) {
   const roster = lineup(playerCount, variant)
   if (!['first','never'].includes(witchSelf)) throw new Error('请选择女巫自救规则')
   if (!Number.isInteger(intervalMs) || intervalMs < 0 || intervalMs > 60000) throw new Error('请求间隔须在 0–60 秒之间')
+  if (options.tokenBudget !== undefined && (!Number.isSafeInteger(options.tokenBudget) || options.tokenBudget < 1)) throw new Error('Token 预算须为正整数')
+  if (options.historyRounds !== undefined && (!Number.isInteger(options.historyRounds) || options.historyRounds < 1 || options.historyRounds > 15)) throw new Error('保留历史轮次须在 1–15 之间')
   if (options.electMayor != null && typeof options.electMayor !== 'boolean') throw new Error('警长设置无效')
   if (options.names != null && (!Array.isArray(options.names) || options.names.length < playerCount ||
     options.names.slice(0,playerCount).some(n => typeof n !== 'string' || !n.trim()) ||
@@ -47,6 +49,7 @@ export function createGame(names, options = {}) {
     witchSelf: options.witchSelf || 'first', guardLast:null,
     antidote:true, poison:true, pending:[], enableThoughts:!!options.enableThoughts,
     intervalMs:options.intervalMs || 0, variant:options.variant || 'standard',
+    historyRounds:options.historyRounds ?? 3,
     winner:null, winReason:null
   }
 }
@@ -76,7 +79,7 @@ export function resolveNight(game, { guard = null, target = null, save = false, 
   if (target !== null && !alive(target)) throw new Error('狼刀目标无效')
   if (save && (!game.antidote || !actor('witch') || target === null || poison !== null ||
     (actor('witch').index === target && (game.witchSelf === 'never' || game.round !== 1)))) throw new Error('本夜不能使用解药')
-  if (poison !== null && (!actor('witch') || !game.poison || !alive(poison))) throw new Error('本夜不能使用毒药')
+  if (poison !== null && (!actor('witch') || !game.poison || !alive(poison) || actor('witch').index === poison)) throw new Error('本夜不能使用毒药')
   game.guardLast = guard
   if (save) game.antidote = false
   if (poison !== null) game.poison = false

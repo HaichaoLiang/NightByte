@@ -1,10 +1,11 @@
+import { registerLimits, releaseLimits, BudgetExceeded } from './game-limits.js';
 /**
  * Generic Game Runner
  * Orchestrates any turn-based game with LLM players.
  * Each game plugin exports phases, and the runner executes them in sequence.
  */
 
-import { getTokenUsage, FatalLLMError } from './llm-client.js';
+import { getTokenUsage, clearTokenUsage } from './llm-client.js';
 import { clearGameSessions, getGameSessions } from './session-manager.js';
 
 // Game control: pause/resume/stop
@@ -12,7 +13,7 @@ const gameControls = new Map();
 
 export function pauseGame(gameId) {
   const ctrl = gameControls.get(gameId);
-  if (ctrl) { ctrl.paused = true; ctrl.stopped = false; }
+  if (ctrl && !ctrl.stopped) ctrl.paused = true;
 }
 
 export function resumeGame(gameId) {
@@ -26,7 +27,10 @@ export function resumeGame(gameId) {
 export function stopGame(gameId) {
   const ctrl = gameControls.get(gameId);
   if (ctrl) {
+    if (ctrl.stopped) return;
     ctrl.stopped = true;
+    ctrl.controller.abort(new Error('GAME_STOPPED'));
+    ctrl.onStop?.();
     ctrl.paused = false;
     if (ctrl.resumeResolve) { ctrl.resumeResolve(); ctrl.resumeResolve = null; }
   }
@@ -48,116 +52,153 @@ export async function runGame(gamePlugin, options = {}) {
   // Let the plugin create and setup the game
   const game = gamePlugin.setup(options);
 
-  const control = { paused: false, stopped: false, resumeResolve: null };
+  const control = {
+    paused: false, stopped: false, resumeResolve: null,
+    controller: new AbortController(), onStop: options.onStop,
+  };
+  game.signal = control.controller.signal;
   gameControls.set(game.id, control);
-
-  // Tag game with type for DB
-  game.gameType = gamePlugin.id;
-
-  // Pass game reference to server for DB saves
-  const onGameRef = options.onGameRef || (() => {});
-  onGameRef(game);
-
-  onEvent({
-    type: 'game_start',
-    gameId: game.id,
-    gameType: gamePlugin.id,
-    players: game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
-  });
-
-  // Safety limit: count actual game rounds, not phase iterations
-  const maxRounds = options.maxRounds || 50;
-  let iterations = 0;
-  const maxIterations = maxRounds * 6; // ~6 phases per round max
-
-  while (!gamePlugin.isOver(game) && game.round <= maxRounds && iterations++ < maxIterations) {
-    // Check stop
-    if (control.stopped) {
-      gamePlugin.forceEnd(game, 'stopped_by_user');
-      break;
+  const budget = options.tokenBudget ?? 500000;
+  let warned = false;
+  control.account = (used, estimated) => {
+    const prefix = estimated ? '按当前估算，' : ''
+    if (used >= budget) {
+      const event = { type:'budget_exceeded', round:game.round, used, budget, estimated,
+        message:prefix+`本局已用 ${used} Token，达到 ${budget} Token 的预算上限，对局结束。` };
+      game.log.push(event);
+      onEvent(event);
+      throw new BudgetExceeded();
     }
-
-    // Check pause: wait until resumed
-    if (control.paused) {
-      onEvent({ type: 'game_paused', round: game.round });
-      await new Promise(resolve => { control.resumeResolve = resolve; });
-      if (control.stopped) { gamePlugin.forceEnd(game, 'stopped_by_user'); break; }
-      onEvent({ type: 'game_resumed', round: game.round });
+    if (!warned && used >= budget * 0.8) {
+      warned = true;
+      const message = prefix+`本局已用 ${used} / ${budget} Token，达到预算的 80%。`;
+      const event = { type:'budget_warning', round:game.round, used, budget, estimated, message };
+      game.log.push(event);
+      onEvent(event);
     }
+  };
+  registerLimits(game.id, control);
+  try {
+    // Tag game with type for DB
+    game.gameType = gamePlugin.id;
 
-    try {
-      const phase = gamePlugin.getCurrentPhase(game);
-      if (!phase) break;
+    // Pass game reference to server for DB saves
+    const onGameRef = options.onGameRef || (() => {});
+    onGameRef(game);
 
-      await phase.execute(game, {
-        onEvent: (event) => {
-          const tokens = getTokenUsage(game.id);
-          onEvent({
-            ...event,
-            round: game.round,
-            tokensInput: tokens.input,
-            tokensOutput: tokens.output,
-            tokensCacheRead: tokens.cacheRead || 0,
-            tokensCacheWrite: tokens.cacheWrite || 0,
-            tokensTotalSent: tokens.totalSent || 0,
-            apiCalls: tokens.calls,
-          });
-        },
-        // Allow phases to check pause/stop between sequential calls
-        async checkPause() {
-          if (control.stopped) throw new Error('GAME_STOPPED');
-          if (control.paused) {
-            onEvent({ type: 'game_paused', round: game.round });
-            await new Promise(resolve => { control.resumeResolve = resolve; });
-            if (control.stopped) throw new Error('GAME_STOPPED');
-            onEvent({ type: 'game_resumed', round: game.round });
-          }
-        },
-      });
-    } catch (err) {
-      if (err.message === 'GAME_STOPPED') {
+    onEvent({
+      type: 'game_start', tokenBudget: budget,
+      gameId: game.id,
+      gameType: gamePlugin.id,
+      players: game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
+    });
+
+    // Safety limit: count actual game rounds, not phase iterations
+    const maxRounds = Math.min(options.maxRounds || 15, 15);
+    let iterations = 0;
+    const maxIterations = maxRounds * 6; // ~6 phases per round max
+
+    while (!gamePlugin.isOver(game) && game.round <= maxRounds && iterations++ < maxIterations) {
+      // Check stop
+      if (control.stopped) {
         gamePlugin.forceEnd(game, 'stopped_by_user');
         break;
       }
 
-      console.error(`Error in round ${game.round}:`, err.message, err.stack);
-      game.log.push({ type: 'error', round: game.round, message: err.message });
-      onEvent({ type: 'error', round: game.round, message: err.message });
+      // Check pause: wait until resumed
+      if (control.paused) {
+        onEvent({ type: 'game_paused', round: game.round });
+        await new Promise(resolve => { control.resumeResolve = resolve; });
+        if (control.stopped) { gamePlugin.forceEnd(game, 'stopped_by_user'); break; }
+        onEvent({ type: 'game_resumed', round: game.round });
+      }
 
-      // All LLM errors after retries are fatal — stop the game
-      console.error('LLM error after retries — stopping game.');
-      gamePlugin.forceEnd(game, 'llm_error');
-      game.errorStatus = true;
-      break;
+      try {
+        const phase = gamePlugin.getCurrentPhase(game);
+        if (!phase) break;
+
+        await phase.execute(game, {
+          onEvent: (event) => {
+            const tokens = getTokenUsage(game.id);
+            onEvent({
+              ...event,
+              round: game.round,
+              tokensInput: tokens.input,
+              tokensOutput: tokens.output,
+              tokensCacheRead: tokens.cacheRead || 0,
+              tokensCacheWrite: tokens.cacheWrite || 0,
+              tokensTotalSent: tokens.totalSent || 0,
+              apiCalls: tokens.calls,
+            });
+          },
+          // Allow phases to check pause/stop between sequential calls
+          async checkPause() {
+            if (control.stopped) throw new Error('GAME_STOPPED');
+            if (control.paused) {
+              onEvent({ type: 'game_paused', round: game.round });
+              await new Promise(resolve => { control.resumeResolve = resolve; });
+              if (control.stopped) throw new Error('GAME_STOPPED');
+              onEvent({ type: 'game_resumed', round: game.round });
+            }
+          },
+        });
+      } catch (err) {
+        if (err instanceof BudgetExceeded) {
+          gamePlugin.forceEnd(game, 'token_budget');
+          break;
+        }
+        if (control.stopped || err.message === 'GAME_STOPPED') {
+          gamePlugin.forceEnd(game, 'stopped_by_user');
+          break;
+        }
+
+        console.error(`Error in round ${game.round}:`, err.message, err.stack);
+        game.log.push({ type: 'error', round: game.round, message: err.message });
+        onEvent({ type: 'error', round: game.round, message: err.message });
+
+        // Unexpected plugin error outside a handled decision.
+        gamePlugin.forceEnd(game, 'llm_error');
+        game.errorStatus = true;
+        break;
+      }
     }
+
+    // Finalize
+    if (!gamePlugin.isOver(game)) {
+      gamePlugin.forceEnd(game, 'max_rounds');
+    }
+
+    if (game.winReason === 'max_rounds' && game.round > maxRounds) game.round = maxRounds;
+    game.tokenUsage = getTokenUsage(game.id);
+    game.sessions = getGameSessions(game.id); // Save sessions for prompt inspector
+    // Persist the bounded session window, summary, and cumulative token totals.
+    game.sessionStats = {};
+    for (const [key, session] of Object.entries(game.sessions)) {
+      game.sessionStats[key] = {
+        systemPrompt: session.systemPrompt,
+        messages: session.messages,
+        summary: session.summary,
+        tokens: session.tokens,
+        messageCount: session.messageCount,
+      };
+    }
+
+    onEvent({
+      type: 'game_end',
+      estimated: !!game.tokenUsage.estimated,
+      tokensUsed: (game.tokenUsage.totalSent || game.tokenUsage.input) + game.tokenUsage.output,
+      tokenBudget: budget,
+      winner: game.winner,
+      reason: game.winReason,
+      round: game.round,
+    });
+
+    return game;
+  } finally {
+    control.controller.abort();
+    releaseLimits(game.id);
+    clearGameSessions(game.id);
+    clearTokenUsage(game.id);
+    gameControls.delete(game.id);
   }
-
-  // Finalize
-  if (!gamePlugin.isOver(game)) {
-    gamePlugin.forceEnd(game, 'max_rounds');
-  }
-
-  game.tokenUsage = getTokenUsage(game.id);
-  game.sessions = getGameSessions(game.id); // Save sessions for prompt inspector
-  // Full sessions for DB persistence (system prompt + messages + tokens)
-  game.sessionStats = {};
-  for (const [key, session] of Object.entries(game.sessions)) {
-    game.sessionStats[key] = {
-      systemPrompt: session.systemPrompt,
-      messages: session.messages,
-      tokens: session.tokens,
-      messageCount: session.messageCount,
-    };
-  }
-  clearGameSessions(game.id);
-  gameControls.delete(game.id);
-
-  onEvent({
-    type: 'game_end',
-    winner: game.winner,
-    reason: game.winReason,
-    round: game.round,
-  });
-
-  return game;
 }

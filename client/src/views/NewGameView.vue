@@ -72,6 +72,16 @@
               <option :value="13000">13 秒（约 4 次／分钟）</option>
             </select>
           </div>
+          <div class="form-group">
+            <label for="budget">单局 Token 预算</label>
+            <input id="budget" type="number" min="1" step="1" v-model.number="tokenBudget" />
+            <small>用到 80% 时提醒，达到上限后结束本局。最后一次请求可能超出预算。</small>
+          </div>
+          <div class="form-group">
+            <label for="history-rounds">完整保留最近几轮</label>
+            <input id="history-rounds" type="number" min="1" max="15" v-model.number="historyRounds" />
+            <small>更早的轮次用各座位独立的摘要替代。</small>
+          </div>
           <div class="roster">
             <p>{{ composition }}</p>
             <h3>模型入座 · 身份盲抽</h3>
@@ -225,7 +235,7 @@ onMounted(async () => {
   const res = await fetch('/api/models/enabled')
   const models = await res.json()
   availableModels.value = models.map(m => ({
-    value: m.model_id,
+    value: m.id,
     label: `${m.display_name} (${m.provider_name})`,
   }))
   if (availableModels.value.length > 0) {
@@ -240,11 +250,15 @@ const variant = ref('standard')
 const electMayor = ref(null)
 const witchSelf = ref('first')
 const intervalMs = ref(0)
+const tokenBudget = ref(500000)
+const historyRounds = ref(3)
 const seatModels = ref([])
 const reuse = ref(false)
 const chosen = computed(() => seatModels.value.slice(0,playerCount.value))
 const ready = computed(() => {
   if (!wolf.value) return !!modelGood.value && !!modelEvil.value
+  if (!Number.isSafeInteger(tokenBudget.value) || tokenBudget.value < 1 ||
+      !Number.isInteger(historyRounds.value) || historyRounds.value < 1 || historyRounds.value > 15) return false
   return chosen.value.length === playerCount.value && chosen.value.every(Boolean) &&
     (reuse.value || new Set(chosen.value).size === playerCount.value)
 })
@@ -274,7 +288,7 @@ function assignSeat(index, id) {
 }
 
 function wolfSettings() {
-  return { playerModels: chosen.value, variant:variant.value, witchSelf:witchSelf.value,
+  return { tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels: chosen.value, variant:variant.value, witchSelf:witchSelf.value,
     electMayor:electMayor.value ?? playerCount.value >= 8, intervalMs:intervalMs.value }
 }
 const enableThoughts = ref(GAME_DEFAULTS['werewolf'].enableThoughts)

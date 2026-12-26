@@ -1,3 +1,4 @@
+import { BudgetExceeded } from '../../core/game-limits.js'
 import { setTimeout as wait } from 'node:timers/promises'
 import * as engine from './engine.js'
 import { decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
@@ -131,7 +132,19 @@ class Referee {
     g.nextRequest = Date.now() + g.intervalMs
     const actor = g.players[i]
     const canExplode = interrupt && actor.alive && engine.isWolf(actor.role)
-    const reply = await g.decide(g, i, {kind, prompt, actions, targets, interrupt:canExplode}) || {}
+    const canPlan = kind === 'wolf' || (canExplode && !g.speechesFinished && !['vote','mayor_vote'].includes(kind))
+    let reply
+    try {
+      reply = await g.decide(g, i, {kind, prompt, actions, targets, interrupt:canExplode, canPlan}) || {}
+    } catch (err) {
+      g.signal?.throwIfAborted()
+      if (err instanceof BudgetExceeded) throw err
+      const timeout = err.name === 'TimeoutError' || /timeout|timed out/i.test(err.message)
+      const reason = timeout ? '请求超时' : err.correction || (err.status ? '服务商错误 '+err.status : '模型调用失败')
+      const message = actor.name+' '+reason+'，本次跳过。'
+      this.emit('model_pass', {player:actor.name, model:actor.model, kind, reason, message})
+      reply = {action:'pass', muted:timeout && speechLimits.has(kind)}
+    }
     await this.checkPause()
     if (g.enableThoughts && textOf(reply.thought)) this.emit('thought', {player:actor.name, thought:clip(textOf(reply.thought),thoughtLimit)})
     if (reply.muted) {
@@ -142,7 +155,20 @@ class Referee {
     const target = Number(reply.target) - 1
     const action = textOf(reply.action).toLowerCase()
     const after = Number(reply.explodeAfter) - 1
-    if ((canExplode || kind === 'wolf') && g.players[after]?.alive) this.interrupts.set(i, after)
+    if (canPlan && Number(reply.explodeAfter) === 0 && this.interrupts.has(i) && reply.cancelPlan === true) {
+      this.interrupts.delete(i)
+      this.emit('explosion_expired',{player:actor.name,message:actor.name+' 主动取消自爆计划。'})
+    }
+    if ((canExplode || kind === 'wolf') && Number(reply.explodeAfter)) {
+      if (canPlan && g.players[after]?.alive) {
+        if (this.interrupts.has(i) && this.interrupts.get(i) !== after) {
+          this.emit('explosion_expired',{player:actor.name,message:actor.name+' 改变了自爆时机，原计划取消。'})
+        }
+        this.interrupts.set(i, after)
+      } else {
+        this.emit('explosion_expired',{player:actor.name,message:actor.name+' 的自爆计划无效：目标已出局或发言阶段已结束。'})
+      }
+    }
     let message = textOf(reply.message)
     if (speechLimits.has(kind)) {
       message = inGame(message) ? clip(message, speechLimits.get(kind)) : '发言违规，本次禁言。'
@@ -172,7 +198,7 @@ class Referee {
       const a = await this.ask(i,'wolf','与队友密谈，在 message 中简述意见。选择袭击目标 kill 或空刀 pass。按多数决定，平票以座号靠前的狼人的有效提议为准。',['kill','pass'],alive)
       const vote = a.action === 'kill' ? a.target : null
       suggestions.push(vote)
-      const message = a.message || (vote === null ? '我建议空刀。' : '我建议袭击' + this.name(vote))
+      const message = a.message || (vote === null ? '我建议今晚空刀。' : '我建议今晚袭击' + this.name(vote)+'。')
       if (pack.length > 1) this.emit('wolf_chat',{player:this.name(i),message})
       for (const j of pack) if (i !== j) g.players[j].inbox.push(this.name(i)+' 狼队密谈：'+message+'，选择：'+(this.name(vote) || '空刀'))
     }
@@ -184,14 +210,16 @@ class Referee {
     let save = false
     let poison = null
     if (witch !== -1 && (g.antidote || g.poison)) {
-      const canSave = g.antidote && target !== null && (witch !== target || (g.round === 1 && g.witchSelf === 'first'))
-      const clue = g.antidote ? '今晚被袭击的是：'+(this.name(target) || '无人') : '解药已用，今晚不告知袭击目标。'
+      const canSave = g.antidote && target !== null && target !== guarded && (witch !== target || (g.round === 1 && g.witchSelf === 'first'))
+      const clue = !g.antidote ? '解药已用，今晚不告知袭击目标。'
+        : target === null || target === guarded ? '今晚没有可救目标。'
+        : '今晚被袭击的是：'+this.name(target)
       const actions = ['pass']
       if (canSave) actions.push('save')
-      if (g.poison) actions.push('poison')
-      const a = await this.ask(witch,'witch',clue+' 使用解药 save 无需编号；使用毒药 poison 需指定编号；两者不可同时使用。',actions,alive)
+      if (g.poison && alive.some(j=>j!==witch)) actions.push('poison')
+      const a = await this.ask(witch,'witch',clue+' 使用解药 save 无需编号；使用毒药 poison 需指定编号；两者不可同时使用，不可毒自己。',actions,alive.filter(j=>j!==witch))
       save = a.action === 'save'
-      if (a.action === 'poison') poison = a.target
+      if (a.action === 'poison' && a.target !== witch) poison = a.target
       this.emit('witch_decision',{witch:this.name(witch),known:g.antidote, saved:save, wolfTarget:g.antidote ? this.name(target) || null : null, killTarget:this.name(poison) || null})
     }
     g.pending = engine.resolveNight(g,{ guard:guarded, target, save, poison })
@@ -217,25 +245,47 @@ class Referee {
   }
 
   async death(i, cause) {
+    await this.resolveDeaths([{index:i,cause}])
+  }
+
+  async resolveDeaths(deaths) {
     const g = this.g
-    const p = g.players[i]
-    if (!p.alive || isOver(g)) return
-    p.alive = false
-    g.lastDeath = i
-    this.interrupts.delete(i)
-    if (engine.checkWin(g)) return
-    // Shot eligibility is determined by the cause, including poison on a wolf target.
-    if (['hunter','wolf_king'].includes(p.role) && ['wolf','vote'].includes(cause)) {
-      const remaining = everyone(g).filter(j => !g.pending.some(d => d.index === j))
+    const victims = deaths.filter(d => g.players[d.index].alive)
+    // Commit the entire batch before selecting any shot or badge target.
+    for (const {index} of victims) {
+      g.players[index].alive = false
+      g.lastDeath = index
+    }
+    const out = [...victims]
+    for (const {index:i, cause} of victims) {
+      const p = g.players[i]
+      if (!['hunter','wolf_king'].includes(p.role) || !['wolf','vote'].includes(cause)) continue
+      const remaining = everyone(g)
+      if (!remaining.length) break
       const a = await this.ask(i,'shoot','你已出局。可以开枪带走一人，也可不开枪。',['shoot','pass'],remaining)
       const victim = a.action === 'shoot' ? a.target : null
       const message = roleNames[p.role]+p.name+(victim === null ? ' 没有开枪' : ' 开枪带走了 '+this.name(victim))
       this.emit('hunter_shot',{player:p.name, target:this.name(victim) || null,message},message)
-      if (victim !== null) await this.death(victim,'shot')
+      if (victim !== null) {
+        g.players[victim].alive = false
+        out.push({index:victim,cause:'shot'})
+      }
     }
-    if (!isOver(g)) await this.transfer(i)
-    if (!isOver(g) && (cause === 'vote' || (g.round === 1 && ['wolf','poison'].includes(cause)))) {
-      await this.speak(i,'last_words','请发表遗言。',false)
+    for (const [wolf,target] of this.interrupts) {
+      if (g.players[wolf].alive && g.players[target].alive) continue
+      this.interrupts.delete(wolf)
+      const message = this.name(wolf)+' 的自爆计划失效：'+this.name(g.players[wolf].alive ? target : wolf)+' 已出局。'
+      this.emit('explosion_expired',{player:this.name(wolf),message})
+    }
+    if (engine.checkWin(g)) {
+      this.expirePlans('对局已结束')
+      return
+    }
+    for (const {index} of out) await this.transfer(index)
+    for (const {index, cause} of victims) {
+      if (cause === 'vote' || (g.round === 1 && ['wolf','poison'].includes(cause))) {
+        await this.speak(index,'last_words','请发表遗言。',false)
+      }
     }
   }
 
@@ -243,6 +293,7 @@ class Referee {
     const g = this.g
     const p = g.players[i]
     if (!p.alive || !engine.isWolf(p.role)) return
+    this.interrupts.delete(i)
     if (this.electing) g.mayor = null
     const message = p.name+' 自爆出局。'+(this.electing?'警徽流失。':'')+'今天的讨论和投票结束。'
     this.emit('explosion',{player:p.name, duringElection:this.electing,message},message)
@@ -268,6 +319,7 @@ class Referee {
     const g = this.g
     for (const [wolf, after] of this.interrupts) {
       if (after === i && g.players[wolf].alive) {
+        this.interrupts.delete(wolf)
         await this.explode(wolf)
         return false
       }
@@ -280,9 +332,8 @@ class Referee {
     const votes = []
     // Collect secret ballots before publishing any vote.
     for (const voter of voters) {
-      const options = targets.filter(t => t !== voter)
-      if (!options.length) continue
-      const a = await this.ask(voter,election?'mayor_vote':'vote',election?'投票选警长。':'投票放逐一人。',['vote','pass'],options,true)
+      if (!targets.length) continue
+      const a = await this.ask(voter,election?'mayor_vote':'vote',election?'投票选警长。':'投票放逐一人。',['vote','pass'],targets,true)
       if (a.action === 'explode') {
         await this.explode(voter)
         return null
@@ -314,16 +365,26 @@ class Referee {
       declarations.push({player:this.name(i),runs})
     }
     for (const data of declarations) this.emit('mayor_candidacy',data,data.player+(data.runs?' 上警':' 不上警'))
-    const running = []
     for (const i of candidates) {
-      const a = await this.ask(i,'campaign','竞选警长：发表竞选演说，或选择 withdraw 退水。',['speak','withdraw'],[],true)
+      const a = await this.ask(i,'campaign','竞选警长：发表竞选演说，所有人发言完毕后再统一确认退水。',['speak','pass'],[],true)
       if (a.action === 'explode') return this.explode(i)
-      const message = a.action === 'speak' ? a.message : '我退水。'
-      if (a.action === 'speak' || a.muted) running.push(i)
-      if (a.muted) continue
+      if (a.muted) { if (!await this.afterSpeech(i)) return; continue }
+      const message = a.message || '我过。'
       this.emit('campaign',{player:this.name(i),message},this.name(i)+'：'+message)
       if (!await this.afterSpeech(i)) return
     }
+    // Decide in secret after everyone has heard the same set of speeches.
+    const running = []
+    for (const i of candidates) {
+      const a = await this.ask(i,'withdrawal','竞选演说结束。选择 stay 继续竞选，或 withdraw 退水。',['stay','withdraw','pass'],[],true)
+      if (a.action === 'explode') return this.explode(i)
+      if (a.action !== 'withdraw') running.push(i)
+    }
+    for (const i of candidates) {
+      const message = this.name(i)+(running.includes(i)?' 继续竞选。':' 退水。')
+      this.emit('withdrawal',{player:this.name(i),message},message)
+    }
+    voters.push(...candidates.filter(i => !running.includes(i)))
     let chosen = running.length === 1 ? running[0] : null
     if (running.length > 1) {
       const result = await this.ballot(voters,running,true)
@@ -348,7 +409,20 @@ class Referee {
     for (const i of tied) {
       if (!await this.speak(i,'pk','平票加赛，请进行辩护。')) return null
     }
-    return this.ballot(voters.filter(i => !tied.includes(i)),tied,election)
+    const outside = voters.filter(i => !tied.includes(i))
+    if (outside.length) return this.ballot(outside,tied,election)
+    // If one candidate has withdrawn, only that player gets a vote.
+    const eligible = tied.filter(i=>voters.includes(i))
+    if (election && !eligible.length) {
+      this.announce('没有可投票的场外玩家，警徽流失。')
+      return {tied:[], votes:0}
+    }
+    this.announce('没有场外投票人，由平票玩家互投；仍无唯一结果时按座号从小到大裁决。')
+    const result = await this.ballot(eligible,tied,election)
+    if (!result || result.tied.length === 1) return result
+    const seat = Math.min(...(result.tied.length ? result.tied : tied))
+    this.announce('加赛按座号裁决，选中 '+this.name(seat)+'。')
+    return {...result, tied:[seat]}
   }
 
   async dawn() {
@@ -357,13 +431,7 @@ class Referee {
     g.pending = deaths
     const names = deaths.map(d => ({name:this.name(d.index)}))
     this.emit('dawn',{deaths:names},names.length ? '昨夜出局：'+names.map(d => d.name).join('、') : '平安夜')
-    while (g.pending.length && !isOver(g)) {
-      const d = g.pending.shift()
-      await this.death(d.index,d.cause)
-    }
-    // Dawn has already announced all victims. A terminal death stops skills,
-    // but the final roster must still agree with the public death list.
-    for (const d of g.pending) g.players[d.index].alive = false
+    await this.resolveDeaths(deaths)
     g.pending = []
   }
 
@@ -375,6 +443,7 @@ class Referee {
     }
     await this.dawn()
     if (isOver(g)) return
+    g.speechesFinished = false
     const alive = everyone(g)
     let start = g.lastDeath === null ? alive[0] : (g.lastDeath + 1) % g.players.length
     let direction = 1
@@ -389,6 +458,7 @@ class Referee {
     for (const i of order) {
       if (!await this.speak(i,'discussion','轮到你公开发言。')) return
     }
+    g.speechesFinished = true
     let result = await this.ballot(alive,alive,false)
     if (!result) return
     if (result.tied.length > 1) {
@@ -406,8 +476,17 @@ class Referee {
     if (!isOver(g)) this.nextNight()
   }
 
-  nextNight() {
+  expirePlans(reason) {
+    for (const [actor, target] of this.interrupts) {
+      const message = this.name(actor)+' 等待 '+this.name(target)+' 发言的自爆计划失效：'+reason+'。'
+      this.emit('explosion_expired',{player:this.name(actor),message})
+    }
     this.interrupts.clear()
+  }
+
+  nextNight() {
+    this.expirePlans('白天已经结束')
+    this.g.speechesFinished = false
     this.g.round++
     this.g.phase = 'night'
   }

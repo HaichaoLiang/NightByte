@@ -66,24 +66,24 @@
             <button
               class="btn-test"
               :aria-label="'测试 ' + model.display_name"
-              :class="{ testing: testStates[model.model_id]?.loading }"
-              :disabled="removing.has(model.id) || testStates[model.model_id]?.loading"
+              :class="{ testing: testStates[model.id]?.loading }"
+              :disabled="removing.has(model.id) || testStates[model.id]?.loading"
               @click="testModel(model)"
             >
-              {{ testStates[model.model_id]?.loading ? '测试中…' : '测试' }}
+              {{ testStates[model.id]?.loading ? '测试中…' : '测试' }}
             </button>
             <button type="button" class="btn-test remove-model"
               :aria-label="'删除 ' + model.display_name"
-              :disabled="removing.has(model.id) || testStates[model.model_id]?.loading"
+              :disabled="removing.has(model.id) || testStates[model.id]?.loading"
               @click="removeModel(provider, model)">
               {{ removing.has(model.id) ? '删除中…' : '删除' }}
             </button>
           </div>
 
-          <div v-if="testStates[model.model_id]?.result" role="status" class="test-result" :class="testStates[model.model_id].result.ok ? 'test-ok' : 'test-fail'">
-            <div class="test-q" v-if="testStates[model.model_id].result.question">提问：{{ testStates[model.model_id].result.question }}</div>
-            <div v-if="testStates[model.model_id].result.ok" class="test-a">连接成功 · 回答：{{ testStates[model.model_id].result.answer }}</div>
-            <div v-else class="test-err">错误: {{ testStates[model.model_id].result.error }}</div>
+          <div v-if="testStates[model.id]?.result" role="status" class="test-result" :class="testStates[model.id].result.ok ? 'test-ok' : 'test-fail'">
+            <div class="test-q" v-if="testStates[model.id].result.question">提问：{{ testStates[model.id].result.question }}</div>
+            <div v-if="testStates[model.id].result.ok" class="test-a">连接成功 · 回答：{{ testStates[model.id].result.answer }}</div>
+            <div v-else class="test-err">错误: {{ testStates[model.id].result.error }}</div>
           </div>
         </div>
       </div>
@@ -138,7 +138,7 @@ async function changeRegion(provider, url) {
     body: JSON.stringify({ base_url: url }),
   })
   if (!res.ok) alert('接口地区保存失败，请重试。')
-  for (const m of provider.models) delete testStates[m.model_id]
+  for (const m of provider.models) delete testStates[m.id]
   await loadProviders()
 }
 
@@ -150,7 +150,7 @@ async function saveKey(provider) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ api_key: key }),
   })
-  for (const m of provider.models) delete testStates[m.model_id]
+  for (const m of provider.models) delete testStates[m.id]
   keyInputs.value[provider.id] = ''
   await loadProviders()
 }
@@ -181,27 +181,27 @@ async function removeModel(provider, model) {
     const res = await fetch('/api/models/' + encodeURIComponent(model.id), { method: 'DELETE' })
     if (!res.ok && res.status !== 404) throw new Error((await res.json()).error || '删除失败')
     provider.models = provider.models.filter(m => m.id !== model.id)
-    delete testStates[model.model_id]
+    delete testStates[model.id]
   } catch (err) {
-    testStates[model.model_id] = { loading: false, result: { ok: false, error: err.message } }
+    testStates[model.id] = { loading: false, result: { ok: false, error: err.message } }
   } finally {
     removing.delete(model.id)
   }
 }
 
 async function testModel(model) {
-  testStates[model.model_id] = { loading: true, result: null }
+  testStates[model.id] = { loading: true, result: null }
   try {
     const res = await fetch('/api/models/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ modelId: model.model_id }),
+      body: JSON.stringify({ modelId: model.id }),
     })
     const data = await res.json()
     if (!res.ok) throw new Error(data.error || '测试请求失败')
-    testStates[model.model_id] = { loading: false, result: data }
+    testStates[model.id] = { loading: false, result: data }
   } catch (err) {
-    testStates[model.model_id] = { loading: false, result: { ok: false, error: err.message } }
+    testStates[model.id] = { loading: false, result: { ok: false, error: err.message } }
   }
 }
 
