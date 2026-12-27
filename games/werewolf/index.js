@@ -157,9 +157,10 @@ class Referee {
     const thought = g.enableThoughts && !reply.modelFailed ? clip(monologue(reply.thought),thoughtLimit) : ''
     // A missing note must not reveal the decision before its public event.
     // Ballot notes are held privately until every target has been revealed.
-    if (g.enableThoughts && action && !reply.modelFailed && !isBallot(kind)) {
+    const dramatic = action === 'explode' || action === 'shoot'
+    if (g.enableThoughts && !reply.modelFailed && (dramatic || (thought && !isBallot(kind)))) {
       this.emit('thought', {
-        player:actor.name, thought:thought || neutralNote, source:thought ? 'thought' : 'neutral',
+        player:actor.name, kind, thought:thought || neutralNote, source:thought ? 'thought' : 'neutral',
       })
     }
     if (reply.muted) {
@@ -218,7 +219,7 @@ class Referee {
       for (const j of pack) if (i !== j) g.players[j].inbox.push(this.name(i)+' 狼队密谈：'+message+'，选择：'+(this.name(vote) || '空刀'))
     }
     const target = suggestions.slice().sort((a,b) => suggestions.filter(x => x === b).length - suggestions.filter(x => x === a).length)[0] ?? null
-    this.emit('wolf_action',{target:this.name(target) || null})
+    this.emit('wolf_action',{player:pack.length===1?this.name(pack[0]):undefined,target:this.name(target) || null})
     for (const i of pack) g.players[i].inbox.push('狼队最终选择：'+(this.name(target) || '空刀'))
 
     const witch = this.find('witch')
@@ -243,7 +244,7 @@ class Referee {
       const a = await this.ask(seer,'seer','查验其他一名存活玩家的阵营。',['inspect'],alive.filter(i => i !== seer))
       if (a.target !== null && a.action === 'inspect') {
         const result = g.players[a.target].party
-        this.emit('seer_action',{target:this.name(a.target),result})
+        this.emit('seer_action',{player:this.name(seer),target:this.name(a.target),result})
         g.players[seer].inbox.push('第'+g.round+'夜查验：'+this.name(a.target)+(result === 'werewolf'?' 属于狼人阵营':' 属于好人阵营'))
       }
     }

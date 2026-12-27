@@ -31,7 +31,7 @@ function isGoodWinner(winner) {
  * Replay all finished games chronologically and compute ELO ratings.
  * Returns { overall, byRole: { good, evil }, byGame: { 'two-rooms': {...}, ... } }
  */
-function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [] } = {}) {
+function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], snapshot } = {}) {
   const db = getDb();
 
   const conditions = ["status = 'finished'"];
@@ -44,7 +44,7 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [] } = 
   const games = db.prepare(`
     SELECT id, players, winner, game_type, created_at
     FROM games ${where}
-    ORDER BY created_at ASC
+    ORDER BY created_at ASC, rowid ASC
   `).all(...params);
 
   // Rating accumulators: model -> { rating, games, wins }
@@ -59,7 +59,18 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [] } = 
     return bucket[model];
   }
 
+  function capture() {
+    for (const model of snapshot.models) {
+      const rating = ratings.overall[model]?.rating ?? BASE;
+      snapshot.entries[model] = { rating:Math.round(rating), form:snapshot.recent.get(model) || [], delta:0 };
+    }
+  }
+
   for (const game of games) {
+    if (snapshot?.id === game.id) {
+      capture();
+      if (!game.winner || game.winner === 'draw') break;
+    }
     if (!game.winner || game.winner === 'draw') continue;
 
     const players = JSON.parse(game.players);
@@ -81,6 +92,15 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [] } = 
     // Average ELO per side (for matchup expected score)
     const avgGood = [...goodModels].reduce((s, m) => s + ensure(ratings.good, m).rating, 0) / goodModels.size;
     const avgEvil = [...evilModels].reduce((s, m) => s + ensure(ratings.evil, m).rating, 0) / evilModels.size;
+
+    // Use the same single result per model as the overall leaderboard.
+    if (snapshot && game.id !== snapshot.id) {
+      for (const model of new Set([...goodModels,...evilModels])) {
+        if (!snapshot.models.has(model)) continue;
+        const won = goodModels.has(model) === goodWon;
+        snapshot.recent.set(model,[...(snapshot.recent.get(model) || []),won].slice(-5));
+      }
+    }
 
     // Update good side
     for (const model of goodModels) {
@@ -115,9 +135,21 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [] } = 
         if (!goodWon) o.wins++;
       }
     }
+    if (snapshot?.id === game.id) {
+      for (const [model, entry] of Object.entries(snapshot.entries)) {
+        entry.delta = Math.round(ratings.overall[model]?.rating ?? BASE) - entry.rating;
+      }
+      break;
+    }
   }
-
+  if (snapshot && !Object.keys(snapshot.entries).length) capture();
   return ratings;
+}
+
+export function getRecordingForm(id, players) {
+  const snapshot = {id, models:new Set(players.map(p=>p.model)), recent:new Map(), entries:Object.create(null)};
+  computeElo('werewolf', {snapshot});
+  return snapshot.entries;
 }
 
 function formatBucket(bucket) {

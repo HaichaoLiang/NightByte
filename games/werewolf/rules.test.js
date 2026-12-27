@@ -1,3 +1,4 @@
+import { buildFrames, castMember, situation, awards, subtitles } from '../../client/src/utils/wolfRecording.js'
 import { monologue } from './monologue.js'
 import { pauseGame, resumeGame } from '../../core/game-runner.js'
 import { outputLimit } from './prompts.js'
@@ -365,7 +366,7 @@ test('四种公开发言与心理活动分别截断，公开记录不泄露私�
       return {
         action:'speak',
         message:'狼'.repeat(caps[t.kind]-1)+'🐺多余文字',
-        thought:'疑'.repeat(149)+'🕵私密内容',
+        thought:'疑'.repeat(49)+'🕵私密内容',
       }
     }
     return { action:'pass' }
@@ -385,7 +386,7 @@ test('四种公开发言与心理活动分别截断，公开记录不泄露私�
   const speeches = g.log.filter(e=>Object.hasOwn(caps,e.type))
   assert.equal(notes.length,speeches.length)
   assert(notes.length > 0)
-  assert(notes.every(e=>e.thought==='疑'.repeat(149)+'🕵'))
+  assert(notes.every(e=>e.thought==='疑'.repeat(49)+'🕵'))
   assert(!g.history.some(line=>/疑|多余文字|私密内容|超长/.test(line)))
 })
 
@@ -453,7 +454,7 @@ test('模拟模型收到对应场景上限、发言风格和私下计划要求�
     await requestDecision(game,0,{kind,prompt:'请行动',actions:[vote?'vote':'speak'],targets:[1]})
     const prompt=requests.at(-1)
     assert(prompt.includes(n+' 字'))
-    assert(prompt.includes('150 字'))
+    assert(prompt.includes('50 字'))
     if (vote) assert(prompt.includes('投X号'))
     else assert(prompt.includes('警徽流') && prompt.includes('AI腔'))
     if (kind==='discussion') assert(prompt.includes('投票意向'))
@@ -1036,7 +1037,7 @@ test('首夜中毒的狼警选自爆：只结算一次，其他死者照常留�
   assert(!g.players[0].alive && !g.players[7].alive)
 })
 
-test('缺少心理活动时使用中性文案，不公开行动理由，保留真实心理活动',async () => {
+test('上警时跳过空独白与拒答，不公开行动理由，保留有效独白',async () => {
   const g = fixture(8,(_,i,t) => {
     if (t.kind !== 'mayor_candidacy') return {action:'pass'}
     if (i===0) return {action:'pass',thought:'   ',message:'我不上警，先听听警上的发言。'}
@@ -1047,12 +1048,8 @@ test('缺少心理活动时使用中性文案，不公开行动理由，保留�
   g.enableThoughts = true
   g.phase = 'day'
   await step(g)
-  const notes = g.log.filter(e=>e.type==='thought').slice(0,8)
-  assert.equal(notes.length,8)
-  assert.equal(notes[0].thought,'正在做决定。')
-  assert.equal(notes[1].thought,'先争取警徽。')
-  assert.equal(notes[2].thought,'正在做决定。')
-  assert.equal(notes[2].source,'neutral')
+  const notes = g.log.filter(e=>e.type==='thought')
+  assert.deepEqual(notes.map(e=>e.thought),['先争取警徽。'])
   assert(!JSON.stringify(g.log).includes('不提供私下分析'))
   assert(!g.history.some(line=>line.includes('先听听警上')))
 })
@@ -1305,6 +1302,70 @@ test('独白提示面向观众，拒答不重试或丢失狼人行动',async t=>
   assert.equal(calls,1)
   assert.match(prompt,/观众.*角色独白.*第一人称/)
   assert(g.log.some(e=>e.type==='wolf_chat' && e.message==='我建议首刀4号。'))
-  assert.equal(g.log.find(e=>e.type==='thought').source,'neutral')
+  assert(!g.log.some(e=>e.type==='thought'))
   clearGameSessions(g.id)
+})
+
+
+test('观战：空白、历史拒答、普通中性独白不占帧，真实独白随本人动作展示',()=>{
+  const frames=buildFrames([
+    {type:'thought',player:'A',thought:' '},
+    {type:'thought',player:'B',thought:'不提供私下分析。'},
+    {type:'thought',player:'C',thought:'正在做决定。',source:'neutral'},
+    {type:'thought',player:'D',kind:'mayor_candidacy',thought:'紧'.repeat(49)+'🐺超长'},
+    ...['A','B','C','D'].map(player=>({type:'mayor_candidacy',player})),
+    {type:'thought',player:'A',source:'neutral',thought:'正在做决定。'},
+    {type:'explosion',player:'A'},
+  ])
+  assert.equal(frames.length,6)
+  assert.deepEqual(frames.slice(0,3).map(e=>e.privateNote),['','',''])
+  assert.equal(frames[3].privateNote,'紧'.repeat(49)+'🐺')
+  assert.equal(frames[4].cut,'自爆')
+  assert.equal(frames[5].privateNote,'正在做决定。')
+})
+
+test('观战：查验、药品、警徽与阵亡只按已经播放的事件计算',()=>{
+  const frames=buildFrames([
+    {type:'night_start',round:2},{type:'witch_decision',saved:true},
+    {type:'seer_action',target:'A',result:'werewolf'},
+    {type:'dawn',deaths:[{name:'B'}]},
+    {type:'mayor_elected',player:'C'},{type:'witch_decision',killTarget:'A'},
+    {type:'hunter_shot',player:'B',target:'C'},{type:'mayor_successor',from:'C',to:'D'},
+  ])
+  const before=situation(frames.slice(0,2))
+  assert(before.night && !before.antidote && before.poison)
+  assert.equal(before.dead.size,0)
+  assert.equal(before.checks.length,0)
+  const after=situation(frames)
+  assert(!after.night && !after.poison)
+  assert.deepEqual([...after.dead],['B','C'])
+  assert.equal(after.mayor,'D')
+  assert.deepEqual(after.checks,[{name:'A',wolf:true}])
+  assert.deepEqual(frames.filter(f=>f.cut).map(e=>e.cut),['入夜','天亮','开枪'])
+})
+
+test('观战：九个模型换座后人物和颜色稳定，关键词标记可无损拼回原文',()=>{
+  const players=['claude','deepseek','gemini','kimi','gpt-5','grok','glm','doubao','qwen'].map(model=>({name:model,model:'route/'+model}))
+  const seats=players.map(castMember)
+  assert.equal(new Set(seats.map(p=>p.color)).size,9)
+  assert.equal(new Set(seats.map(p=>p.style['--x']+p.style['--y'])).size,9)
+  players.forEach((p,i)=>assert.deepEqual(castMember(p,8-i).style,seats[i].style))
+  const message='查杀、金水、自爆、悍跳、表水、抗推、倒钩、冲锋、警徽流、退水、银水、聊爆。'
+  const parts=subtitles(message)
+  assert.equal(parts.filter(t=>t.color).length,12)
+  assert.equal(parts.map(t=>t.word).join(''),message)
+})
+
+test('观战：奖项按发言字数、警长票权、阵营和实际开枪计算，剪辑帧不重复计分',()=>{
+  const players=[{name:'A',role:'hunter'},{name:'B',role:'werewolf'},{name:'C',role:'villager'}]
+  const events=[
+    {type:'discussion',player:'C',message:'我先听。'},
+    {type:'vote',player:'B',target:'B',weight:1.5},
+    {type:'vote',player:'C',target:'A',weight:1},
+    {type:'hunter_shot',player:'A',target:'B'},
+  ]
+  const list=awards(buildFrames(events),players,'villager')
+  assert.deepEqual(list.map(([,p])=>p.name),['A','C','C','B'])
+  assert.equal(list[0][1].score,3)
+  assert.equal(list[3][1].heat,1.5)
 })

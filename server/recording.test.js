@@ -25,6 +25,20 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
     'http://127.0.0.1:'+server.address().port+'/api/games'+path,
     {method,body:JSON.stringify(body),headers:{'Content-Type':'application/json',...headers}}
   )
+  // Titles must use the standings at this recording, never later results.
+  const players = [{model:'A',party:'villager'},{model:'B',party:'werewolf'}]
+  const row = db.prepare("INSERT INTO games(id,model,game_type,players,player_count,status,winner,created_at) VALUES (?, 'A','werewolf',?,2,'finished',?,?)")
+  for (let n=1;n<=8;n++) row.run('film'+n,JSON.stringify(players),n===7?'werewolf':'villager','2025-03-0'+n)
+  const start=await (await api('/film1/form')).json()
+  assert.deepEqual(start.A,{rating:1500,delta:16,form:[]})
+  assert.equal(start.B.delta,-16)
+  const later=await (await api('/film7/form')).json()
+  assert.deepEqual(later.A.form,[true,true,true,true,true])
+  assert(later.A.delta<0 && later.B.delta>0)
+  const following=await (await api('/film8/form')).json()
+  assert.equal(following.A.rating,later.A.rating+later.A.delta)
+  assert.deepEqual(following.A.form,[true,true,true,true,false])
+
   let pending, calls=0, broken=false
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
     assert.equal(url,'https://mock.invalid/v1/chat/completions')

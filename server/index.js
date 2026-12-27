@@ -249,6 +249,12 @@ api.get('/games/:id', (req, res) => {
   res.json(game);
 });
 
+api.get('/games/:id/form', (req, res) => {
+  const game = unsavedRecording(req.params.id) || db.getGame(req.params.id);
+  if (game?.game_type !== 'werewolf') return res.status(404).json({error:'未找到狼人杀对局'});
+  res.json(elo.getRecordingForm(game.id, game.players));
+});
+
 api.get('/games/:id/logs', (req, res) => {
   const entry = activeGames.get(req.params.id);
   const logs = entry?.doneData?.saveError

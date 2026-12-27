@@ -8,7 +8,7 @@ export const speechLimits = new Map([
   ['last_words', 300],
   ['pk', 200],
 ])
-export const thoughtLimit = 150
+export const thoughtLimit = 50
 export const reasonLimit = 50
 
 function speakingRules(kind) {

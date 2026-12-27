@@ -110,8 +110,8 @@ body{
 .app .main-content:has(.forest.clean){padding:0}
 .app:has(.forest.clean) :is(.navbar,.game-controls,.game-view>details){display:none}
 .app .forest.clean{margin:0 auto;box-shadow:none}
-.app .forest.clean.vertical{width:min(100%,56.25dvh,540px)}
-.app .forest.clean:not(.vertical){max-width:min(100%,calc((100dvh - 65px) * 1.65))}
+body:has(.forest.clean){overflow:hidden}
+.app:has(.forest.clean) :is(.replay-actions,.save-alert){display:none}
 .app .game-card .cast{align-self:stretch}
 .app .game-card-wrap .info-btn{top:6px;right:6px}
 .app .games-table .watch-link:hover{color:#051a10;text-decoration:none;background:var(--accent)}

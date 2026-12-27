@@ -1,9 +1,10 @@
 <script setup>
-import { computed, ref, watch, onUnmounted, onMounted } from 'vue'
-import { monologue, neutralNote } from '../../../games/werewolf/monologue.js'
+import { computed, ref, watch, onUnmounted, onMounted, nextTick } from 'vue'
+import { buildFrames, castMember, faction, wolf, subtitles, situation, awards } from '../utils/wolfRecording'
+import { exportCover } from '../utils/recordingCover'
 import { zh } from '../utils/zh'
 
-const props = defineProps({ events: Array, players: Array, live: Boolean })
+const props = defineProps({ events: Array, players: Array, live: Boolean, gameId:String, finished:Boolean })
 const providerFailure = computed(() => {
   const visible = props.live ? props.events : frames.value.slice(0, cursor.value + 1)
   return visible?.find(event => event.type === 'provider_error')
@@ -16,38 +17,37 @@ const budgetNotice = computed(() => {
   return warning && latest?.type !== 'game_end' ? warning.message : ''
 })
 const cursor = ref(0)
-const playing = ref(props.live)
+// Both the replay link and the live stream start playback on entry.
+const playing = ref(true)
+const introSeconds = ref(3)
 const speed = ref(1)
-// A private note immediately precedes the same player's public action in the event stream.
-const frames = computed(() => {
-  const result = []
-  for (const event of props.events) {
-    if (['witch_save', 'witch_kill'].includes(event.type)) continue
-    const previous = result.at(-1)
-    if (previous?.type === 'thought' && (
-      (['discussion', 'mayor_candidacy', 'witch_decision', 'wolf_chat'].includes(event.type)
-        && previous.player === (event.playerName || event.player || event.witch)) ||
-      event.type === 'seer_action'
-    )) {
-      result[result.length - 1] = { ...event, playerName: previous.player, privateNote: previous.thought }
-    } else {
-      result.push(event)
-    }
-  }
-  return result
-})
-const seats = computed(() => frames.value[0]?.players || props.players || [])
+const clean = ref(false)
+const technical = new Set(['game_paused','game_resumed','budget_warning','budget_exceeded','provider_error','error','model_pass'])
+const allFrames = computed(() => buildFrames(props.events || []))
+const frames = computed(() => clean.value ? allFrames.value.filter(e=>!technical.has(e.type)) : allFrames.value)
+function setClean(enabled) {
+  const previous = allFrames.value.indexOf(current.value)
+  clean.value = enabled
+  const index = frames.value.indexOf(allFrames.value[previous])
+  cursor.value = index >= 0 ? index : Math.max(0, allFrames.value.slice(0,previous).filter(e=>!technical.has(e.type)).length-1)
+}
+const seats = computed(() => (frames.value[0]?.players || props.players || []).map(castMember))
 const current = computed(() => frames.value[cursor.value] || {})
 const actionRole = { seer_action: 'seer', witch_decision: 'witch' }
 const speaker = computed(() => {
   const e = current.value
-  const named = e.playerName || e.voter || e.player || e.witch
+  const named = e.playerName || e.voter || e.player || e.witch || e.from || e.speaker
+  if (e.type === 'wolf_action') {
+    const pack = seats.value.filter(p=>wolf(p) && !state.value.dead.has(p.name))
+    if (pack.length === 1) return pack[0].name
+  }
   if (named) return named
   const role = actionRole[e.type]
   if (role) return seats.value.find(p => p.role === role)?.name
   return ''
 })
 const active = computed(() => seats.value.find(p => p.name === speaker.value))
+const nightActor = computed(() => state.value.night && current.value.type==='wolf_action' && !active.value ? '狼队' : '')
 const phases = {
   guard_action:'守卫行动', election_start:'上警', campaign:'竞选发言', pk:'平票对决',
   explosion:'狼人自爆', hunter_shot:'开枪结算', last_words:'遗言', muted:'禁言',
@@ -58,33 +58,8 @@ const phases = {
   provider_error:'渠道连续错误', budget_exceeded:'预算耗尽', withdrawal:'退水确认', explosion_expired:'自爆计划失效', model_pass:'模型跳过', budget_warning:'预算提醒',
   game_end:'终局', thought:'角色独白', narrator:'主持播报', error:'异常', game_paused:'比赛暂停', game_resumed:'比赛继续'
 }
-const state = computed(() => {
-  const dead = new Set()
-  let tied = []
-  let mayor = ''
-  let night = false
-  let day = 0
-  for (const e of frames.value.slice(0, cursor.value + 1)) {
-    if (e.type === 'night_start') { night = true; day = e.round }
-    if (e.type === 'election_start') night = false
-    if (e.type === 'explosion') {
-      dead.add(e.player)
-      tied = []
-      if (e.duringElection) mayor = ''
-    }
-    if (e.type === 'hunter_shot' && e.target) dead.add(e.target)
-    if (e.type === 'dawn') {
-      night = false
-      for (const d of e.deaths || []) dead.add(d.name)
-    }
-    if (e.type === 'runoff') tied = e.tied || []
-    if (['night_start','no_elimination','elimination'].includes(e.type)) tied = []
-    if (e.type === 'elimination') dead.add(e.player)
-    if (e.type === 'mayor_elected') mayor = e.player
-    if (e.type === 'mayor_successor') mayor = e.to
-  }
-  return { dead, mayor, night, day, tied }
-})
+const visible = computed(() => frames.value.slice(0, cursor.value+1))
+const state = computed(() => situation(visible.value))
 const line = computed(() => {
   const e = current.value
   switch (e.type) {
@@ -97,7 +72,7 @@ const line = computed(() => {
     case 'hunter_shot': return e.message
     case 'narrator': return zh(e.message)
     case 'discussion': return e.message
-    case 'thought': return monologue(e.thought || e.message) || neutralNote
+
     case 'wolf_chat': return e.message
     case 'night_start': return '天黑请闭眼。'
     case 'no_elimination': return '本轮无人被放逐。'
@@ -123,58 +98,42 @@ const line = computed(() => {
     default: return zh(e.message || e.thought || phases[e.type] || '等待玩家入席')
   }
 })
-const seatIndex = computed(() => seats.value.indexOf(active.value))
-const note = computed(() => monologue(current.value.privateNote))
+const note = computed(() => (current.value.privateNote || '').replace(/\s+/gu,' '))
 const dialogue = computed(() => String(line.value || ''))
 const shown = ref(0)
 const page = ref(0)
 const stage = ref(null)
-const pageSize = ref(64)
-function adjustPageSize() {
-  const width = stage.value?.clientWidth || 1200
-  pageSize.value = width < 400 ? 32 : width < 600 ? 46 : 64
-}
-let observer
-onMounted(() => {
-  if (!window.ResizeObserver) return
-  observer = new ResizeObserver(adjustPageSize)
-  observer.observe(stage.value)
-  adjustPageSize()
-})
-onUnmounted(() => observer?.disconnect())
+const vertical = ref(false)
+const pageSize = computed(() => vertical.value ? 34 : 56)
 watch(pageSize, (size, oldSize) => {
-  const index = Math.floor(page.value * oldSize / size)
-  page.value = Math.min(index, pages.value.length-1)
+  if (card.value) { page.value=0; return }
+  const index = page.value * oldSize
+  page.value = Math.min(Math.floor(index / size), pages.value.length - 1)
 })
 const pages = computed(() => {
   const chunks = []
-  function add(text, kind) {
+  function add(text) {
     let part = ''
     for (const sentence of text.match(/[^。？！；!?\n]+[。？！；!?\n]*|[。？！；!?\n]+/gu) || []) {
       if (part && part.length + sentence.length > pageSize.value) {
-        chunks.push({ text: part, kind })
+        chunks.push({ text: part })
         part = ''
       }
       part += sentence
       while (part.length > pageSize.value) {
         const split = part.lastIndexOf('，', pageSize.value - 1) + 1
         const end = split > pageSize.value * .65 ? split : pageSize.value
-        chunks.push({ text: part.slice(0, end), kind })
+        chunks.push({ text: part.slice(0, end) })
         part = part.slice(end)
       }
     }
-    if (part) chunks.push({ text: part, kind })
+    if (part) chunks.push({ text: part })
   }
-  add(note.value, 'mind')
-  add(dialogue.value, current.value.type === 'thought' ? 'mind' : 'speech')
-  return chunks.length ? chunks : [{ text: '', kind: 'speech' }]
+  add(dialogue.value.replace(/\s+/gu,' '))
+  return chunks.length ? chunks : [{ text:'' }]
 })
 const chunk = computed(() => pages.value[page.value] || pages.value[0])
 const fullLength = computed(() => chunk.value.text.length)
-const previousMind = computed(() => {
-  if (chunk.value.kind !== 'speech' || !note.value) return ''
-  return pages.value.findLast(p => p.kind === 'mind')?.text
-})
 const revealPlayer = computed(() => {
   const e = current.value
   if (e.type === 'explosion') return seats.value.find(p => p.name === e.player)
@@ -201,34 +160,142 @@ const mood = computed(() => {
   if (current.value.stance === 'defense' || /紧张|冤枉|自证|危险/.test(dialogue.value)) return 'tense'
   return 'neutral'
 })
-const vertical = ref(false)
-const clean = ref(false)
+const screen = ref(null)
+const countdown = ref(0)
+const exporting = ref(false)
+const exportError = ref('')
+const form = ref({})
+const intro = computed(() => current.value.type === 'game_start')
+const outro = computed(() => current.value.type === 'game_end')
+const card = computed(() => intro.value || outro.value || current.value.cut)
+const cast = computed(() => new Map(seats.value.map(p=>[p.name,p])))
+const alive = computed(() => seats.value.filter(p=>!state.value.dead.has(p.name)))
+const groups = computed(() => ['狼','神','民'].map(label=>[label,alive.value.filter(p=>faction(p)===label).length]))
+const stars = computed(() => outro.value ? awards(visible.value,seats.value,current.value.winner) : [])
+const hero = computed(() => active.value || revealPlayer.value)
+const words = computed(() => subtitles(chunk.value.text.slice(0,shown.value)))
+const period = computed(() => '第 ' + (state.value.day || 1) + (state.value.night?' 夜':' 天'))
+const phase = computed(() => phases[current.value.type] || '主持播报')
+const winner = computed(() => ({villager:'好人阵营获胜',werewolf:'狼人阵营获胜',draw:'本局平局'})[current.value.winner] || '对局结束')
+const shot = computed(() => current.value.type==='hunter_shot')
+const cutTitle = computed(() => {
+  if (current.value.type === 'dawn' && !current.value.deaths?.length) return '平安夜'
+  return current.value.cut
+})
+const coverTitle = computed(() => {
+  if (intro.value) return seats.value.length + ' 人局 · 狼人杀'
+  if (outro.value) return winner.value
+  if (current.value.cut) return cutTitle.value
+  return period.value + ' · ' + (hero.value?.label || '') + ' ' + phase.value
+})
+const spoken = computed(() => ['discussion','campaign','mayor_candidacy','pk','last_words'].includes(current.value.type))
+const glow = computed(() => {
+  if (!state.value.night) return hero.value?.color || '#65ffd0'
+  return ({seer:'#c48bff',witch:'#56ff95',guard:'#75ddff'})[active.value?.role] ||
+    (wolf(active.value) || current.value.type==='wolf_action' ? '#ff4f69' : '#78caff')
+})
+const title = computed(() => intro.value ? '大模型狼人杀' : winner.value)
+function seatNo(name) { return cast.value.get(name)?.seat || '—' }
+function label(p) { return p.seat+'号·'+p.label }
+const cardsAcross = computed(() => {
+  const n = seats.value.length
+  if (vertical.value) return n <= 9 ? 3 : 4
+  return n <= 6 ? n : Math.ceil(n / 2)
+})
+const rating = player => form.value[player.model]
+function delta(p) {
+  const n = rating(p)?.delta
+  return n == null ? '—' : (n>0?'+':'')+n
+}
+
+watch([() => props.gameId, () => props.finished, () => frames.value[0]?.gameId], async ([id,done,started],_,onCleanup)=>{
+  if (!id || !started) return
+  const request = new AbortController()
+  onCleanup(()=>request.abort())
+  try {
+    const res = await fetch('/api/games/'+encodeURIComponent(id)+'/form',{signal:request.signal})
+    if (res.ok) {
+      const data = await res.json()
+      if (!request.signal.aborted) form.value = data
+    }
+  } catch { /* Local static archives without rating history use a dash. */ }
+}, {immediate:true})
+
+let clock
+function leaveRecording() {
+  clearInterval(clock)
+  countdown.value=0
+  setClean(false)
+}
+function enterClean() {
+  setClean(true)
+  nextTick(()=>stage.value?.focus({preventScroll:true}))
+}
+function record(portrait) {
+  vertical.value=portrait
+  speed.value=1
+  seek(0)
+  enterClean()
+  countdown.value=3
+  clearInterval(clock)
+  clock=setInterval(()=>{
+    if (--countdown.value===0) {
+      clearInterval(clock)
+      playing.value=true
+    }
+  },1000)
+}
+async function cover() {
+  if (!screen.value || countdown.value || exporting.value) return
+  // Freeze the visible subtitle before pausing the typewriter.
+  const frozen = shown.value
+  playing.value=false
+  exporting.value=true
+  exportError.value=''
+  try {
+    await nextTick()
+    shown.value = frozen
+    await nextTick()
+    await exportCover(screen.value,vertical.value,'狼人杀 · '+coverTitle.value)
+  } catch (err) {
+    exportError.value='封面导出失败，请重试。'
+    console.error(err)
+  } finally {
+    exporting.value=false
+    shown.value=fullLength.value
+  }
+}
 function playbackKey(event) {
   if (!clean.value || event.altKey || event.ctrlKey || event.metaKey) return
-  if (event.key === 'Escape') clean.value = false
-  else if (event.code === 'Space') play()
-  else if (event.key === 'ArrowRight') step(1)
-  else if (event.key === 'ArrowLeft') step(-1)
+  if (event.key==='Escape') leaveRecording()
+  else if (countdown.value) return
+  else if (event.code==='Space') play()
+  else if (event.code==='KeyP') cover()
+  else if (event.key==='ArrowRight') step(1)
+  else if (event.key==='ArrowLeft') step(-1)
   else return
   event.preventDefault()
 }
+onMounted(()=>window.addEventListener('keydown',playbackKey))
+onUnmounted(()=>{
+  clearInterval(clock)
+  window.removeEventListener('keydown',playbackKey)
+})
+
 const reduced = typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
-const actorSize = computed(() => Math.min(16, 215 / Math.max(1,seats.value.length)))
 function position(i) {
-  const angle = i * Math.PI * 2 / seats.value.length - Math.PI / 2
+  const angle = i*2*Math.PI/seats.value.length-Math.PI/2
+  const y = Math.sin(angle)
+  // Leave the central speech bubble clear of the nameplates at the top.
+  const edge = y < -.6 && i !== 0 ? Math.min(50, 35.5 / -y) : 37
   return {
-    left: (50 + 39 * Math.cos(angle)) + '%',
-    top: (50 + 36 * Math.sin(angle)) + '%',
-    width: actorSize.value * (1 + .07 * Math.sin(angle)) + '%',
-    zIndex: Math.round(55 + 40 * Math.sin(angle)),
+    ...seats.value[i].style,
+    left: (50+39*Math.cos(angle))+'%',
+    top: (49+edge*y)+'%',
+    zIndex: 10+Math.round(8*Math.sin(angle)),
   }
 }
-const atlas = new URL('../assets/actors.png', import.meta.url).href
-function costume(i) {
-  return { '--sprite': 'url(' + atlas + ')',
-    '--x': (i % 4) * 100 / 3 + '%', '--y': (Math.floor(i / 4) % 4) * 100 / 3 + '%',
-    '--tint': i >= 16 ? 'hue-rotate(145deg)' : 'none' }
-}
+
 let timer
 let reveal
 function clearPlayback() {
@@ -237,14 +304,27 @@ function clearPlayback() {
 }
 function next() {
   timer = null
-  if (page.value + 1 < pages.value.length) page.value++
+  if (!card.value && page.value + 1 < pages.value.length) page.value++
   else if (cursor.value + 1 < frames.value.length) seek(cursor.value + 1, playing.value)
   else if (!props.live || current.value.type === 'game_end') playing.value = false
 }
-watch([cursor, page, () => chunk.value.text, playing, speed], () => {
+watch([cursor, page, () => current.value.type, () => chunk.value.text, playing, speed], () => {
   clearPlayback()
   shown.value = playing.value && !reduced ? 0 : fullLength.value
-  if (!playing.value) return
+  if (!playing.value || !current.value.type) return
+  if (card.value) {
+    shown.value = fullLength.value
+    if (outro.value) playing.value = false
+    else {
+      if (intro.value) {
+        introSeconds.value = 3
+        reveal = setInterval(() => { introSeconds.value = Math.max(1, introSeconds.value - 1) },1000)
+      }
+      const isClock = current.value.type === 'night_start' || cutTitle.value === '天亮'
+      timer = setTimeout(next, intro.value ? 3000 : isClock ? 1000 : 800)
+    }
+    return
+  }
   if (shown.value < fullLength.value) {
     reveal = setInterval(() => {
       shown.value = Math.min(shown.value + 1, fullLength.value)
@@ -254,7 +334,7 @@ watch([cursor, page, () => chunk.value.text, playing, speed], () => {
   timer = setTimeout(next, Math.max(balloting.value ? 950 : 1800, fullLength.value * 130) / speed.value)
 }, { immediate: true })
 watch(() => frames.value.length, () => {
-  if (playing.value && shown.value >= fullLength.value && !timer && frames.value.length > cursor.value+1) next()
+  if (playing.value && !timer && frames.value.length > cursor.value+1 && current.value.type) next()
 })
 onUnmounted(clearPlayback)
 function seek(index, resume = false) {
@@ -268,76 +348,120 @@ function step(direction) {
   else if (page.value) page.value--
   else {
     seek(cursor.value - 1)
-    page.value = pages.value.length - 1
+    if (!card.value) page.value = pages.value.length - 1
   }
 }
 function play() {
   if (!playing.value && (!props.live || current.value.type === 'game_end') &&
-      cursor.value === frames.value.length - 1 && page.value === pages.value.length - 1) seek(0)
+      cursor.value === frames.value.length - 1 && (card.value || page.value === pages.value.length - 1)) seek(0)
   playing.value = !playing.value
 }
 </script>
 
 <template>
-  <section ref="stage" class="forest" tabindex="-1" @keydown.self="playbackKey" :class="{night:state.night, vertical, clean}">
-    <header><b>狼人杀</b><span>{{ state.day ? '第 ' + state.day + (state.night ? ' 夜' : ' 天') : '入席' }}</span>
-      <div class="stage-actions">
-        <div class="tools">
-          <button @click="vertical=!vertical">{{ vertical ? '横屏' : '竖屏 9:16' }}</button>
-          <button @click="clean=!clean; stage.focus({preventScroll:true})" title="隐藏后按空格播放或暂停，左右方向键翻页，Esc 恢复">{{ clean ? '显示控制栏' : '隐藏控制栏' }}</button>
-        </div>
-        <span>存活 {{ seats.length - state.dead.size }} / {{ seats.length }}</span>
-      </div>
+  <section ref="stage" class="forest" tabindex="-1" :class="{vertical,clean}">
+    <header class="tools">
+      <b>狼人杀</b>
+      <button @click="vertical=!vertical">{{ vertical ? '横屏预览' : '竖屏预览' }}</button>
+      <button @click="enterClean">净屏</button>
+      <button :disabled="exporting || !frames.length" @click="cover">{{ exporting ? '正在生成…':'导出封面 PNG' }}</button>
+      <button class="preset" :disabled="!frames.length" @click="record(true)">竖屏录制 9:16</button>
+      <button class="preset" :disabled="!frames.length" @click="record(false)">横屏录制 16:9</button>
     </header>
-    <div v-if="providerFailure" role="alert" class="budget-alert provider-alert">{{ providerFailure.message }}</div>
-    <div v-else-if="budgetNotice" class="budget-alert" role="status">{{ budgetNotice }}</div>
-    <div class="scene">
-      <div class="room" :class="{crowded:seats.length > 12}">
-        <div v-for="(p,i) in seats" :key="p.name" class="actor" :style="position(i)"
-           :class="{talking:active===p, fallen:state.dead.has(p.name), dim:state.tied.length && !state.tied.includes(p.name), tied:state.tied.includes(p.name), right:position(i).left.slice(0,-1)>50}"
-          :title="[p.name,zh(p.role),p.model].join(' · ')">
-          <div class="sprite" :style="costume(i)"></div>
-          <div class="chips" v-if="counts.has(p.name)"><i v-for="n in Math.ceil(counts.get(p.name))" :class="{ half: n > counts.get(p.name) }" :key="n"></i></div>
-          <b>{{ state.mayor===p.name ? '♛ ' : '' }}{{ i+1 }}<span> {{ p.name }}</span></b>
-        </div>
-        <div v-if="balloting" class="tally">
-          <b>{{ phases[current.type] }}</b>
-          <span v-for="name in candidates.slice(0, 4)" :key="name">{{ name }}　{{ counts.get(name) || 0 }} 票</span>
-        </div>
-        <div v-else-if="revealPlayer" :key="cursor" class="flip">
-          <strong>{{ revealPlayer.name }}</strong>
-          <div class="sprite" :style="costume(seats.indexOf(revealPlayer))"></div>
-          <b>{{ zh(revealPlayer.role) }}</b>
-        </div>
-        <div v-else-if="active" :key="seatIndex" class="closeup"
-          :class="mood" :style="{ '--origin-x':position(seatIndex).left, '--origin-y':position(seatIndex).top }">
-          <div class="portrait">
-            <div class="sprite" :style="costume(seatIndex)"></div>
+    <div v-if="!clean" class="tips">录制从片头开始　·　空格 暂停 / 继续　← → 翻页　P 导出封面　Esc 或双击退出净屏</div>
+    <div v-if="exportError" role="alert" class="notice">{{ exportError }}</div>
+    <div v-if="!clean && (providerFailure || budgetNotice)" class="notice" role="alert">{{ providerFailure?.message || budgetNotice }}</div>
+    <div ref="screen" class="screen" :class="{ night:state.night, printing:exporting }" :style="{'--glow':glow}" @dblclick="leaveRecording">
+      <div class="safe">
+        <div v-if="countdown" class="countdown" :key="countdown"><b>{{ countdown }}</b></div>
+        <div v-else-if="intro || outro" class="card" :class="{outro}" :key="current.type">
+          <div class="marquee">
+            <div class="kicker">{{ intro ? 'NIGHTBYTE　 /　 开场阵容' : 'NIGHTBYTE　 /　 终局揭晓' }}<span v-if="intro && !clean && !exporting" class="intro-status">{{ playing ? introSeconds+' 秒后入夜' : '已暂停' }}</span></div>
+            <h1>{{ title }}</h1>
+            <div v-if="intro" class="byline">{{ seats.length }} 人盲抽　 ·　 狼人杀　 /　 赛前 Elo　 ·　 近 5 局</div>
+            <div v-else class="byline">{{ ['werewolf','villager'].includes(current.winner) ? zh(current.reason) : '本局结束' }}　·　第 {{ current.round }} 轮　 /　 Elo 涨跌</div>
           </div>
-          <div class="portrait-tag">
-            <strong>{{ String(seatIndex + 1).padStart(2, '0') }}</strong>
-            <span>{{ active.name }}</span>
+          <div class="lineup" :style="{'--cols':cardsAcross}">
+            <div v-for="p in seats" :key="p.name" class="member" :style="p.style">
+              <div class="sprite bust"></div>
+              <strong>{{ label(p) }}</strong>
+              <template v-if="intro">
+                <b>{{ rating(p)?.rating ?? '—' }}</b>
+                <div class="form" :title="'最近五局，左旧右新'">
+                  <i v-for="n in 5" :key="n" :class="{won:rating(p)?.form[n-1]===true,lost:rating(p)?.form[n-1]===false}"></i>
+                </div>
+              </template>
+              <template v-else>
+                <div class="result"><em :class="{bad:wolf(p)}">{{ zh(p.role) }}</em><b :class="{bad:rating(p)?.delta<0}">{{ delta(p) }}</b></div>
+              </template>
+            </div>
           </div>
+          <div v-if="outro" class="awards">
+            <div v-for="[name,p,metric] in stars" :key="name" :style="p?.style">
+              <span>{{ name }}</span><b>{{ p ? label(p) : '暂无' }}</b><small>{{ metric }}</small>
+            </div>
+          </div>
+          <div v-else class="form-key"><span>■ 胜</span>　<em>■ 负</em>　□ 暂无战绩</div>
         </div>
-        <div v-else class="seal">{{ phases[current.type] || '主持人' }}</div>
+        <div v-else-if="current.cut" class="cut" :key="cursor" :class="{blast:current.type==='explosion',shot,peace:cutTitle==='平安夜'}">
+          <small>第 {{ state.day }} 轮　 /　 狼人杀</small>
+          <h1>{{ cutTitle }}</h1>
+          <strong v-if="active">{{ label(active) }}</strong>
+        </div>
+        <template v-else>
+          <div class="hud">
+            <div class="tracker">
+              <b>{{ period }}</b>
+              <div class="survivors">
+                <span v-for="p in seats" :key="p.name" :style="p.style" :class="{gone:state.dead.has(p.name),'pack-role':wolf(p),'power-role':faction(p)==='神'}"
+                  :title="label(p)+' · '+zh(p.role)" :aria-label="label(p)+'，'+zh(p.role)+(state.dead.has(p.name)?'，已出局':'，存活')">
+                  <i class="sprite bust"><small>{{ p.seat }}</small></i>
+                  <strong>{{ zh(p.role) }}</strong>
+                </span>
+              </div>
+              <div class="groups"><span v-for="[k,n] of groups" :key="k">{{ k }} <b>{{ n }}</b></span></div>
+            </div>
+            <div class="intel">
+              <b>警徽 {{ state.mayor ? seatNo(state.mayor)+'号':'无' }}</b>
+              <div class="potions"><span :class="{spent:!state.antidote}">解药{{ state.antidote?' ●':' ×' }}</span>　<span :class="{spent:!state.poison}">毒药{{ state.poison?' ●':' ×' }}</span></div>
+              <div class="checks">查验 <span v-if="!state.checks.length">暂无</span><b v-for="(check,i) of state.checks" :key="i" :class="{red:check.wolf}">{{ seatNo(check.name) }}{{ check.wolf?'狼':'好' }}</b></div>
+            </div>
+          </div>
+          <div class="scene">
+            <div class="room" :class="{packed:seats.length>9}">
+              <div class="backdrop" aria-hidden="true"></div>
+              <div v-for="(p,i) in seats" :key="p.name" class="actor" :style="position(i)"
+                :class="{talking:active===p, fallen:state.dead.has(p.name), dim:state.tied.length && !state.tied.includes(p.name), tied:state.tied.includes(p.name)}"
+                :title="[p.name,zh(p.role),p.model].join(' · ')">
+                <div class="sprite"></div>
+                <b>{{ label(p) }}</b>
+                <span v-if="counts.has(p.name)" class="chips">{{ counts.get(p.name) }} 票</span>
+              </div>
+              <div v-if="balloting" class="tally">
+                <strong>{{ phase }}</strong>
+                <span v-for="name in candidates.slice(0,4)" :key="name">{{ seatNo(name) }} 号　{{ counts.get(name) || 0 }} 票</span>
+              </div>
+              <div v-else-if="hero" class="focus" :key="hero.name" :style="hero.style">
+                <div v-if="note" :key="cursor" class="bubble"><b>独白　</b>{{ note }}</div>
+                <div class="portrait" :class="mood">
+                  <div class="sprite bust"></div>
+                  <strong>{{ label(hero) }}</strong>
+                </div>
+              </div>
+              <div v-else class="seal">{{ phase }}</div>
+            </div>
+            <article :key="cursor" :style="hero?.style">
+              <div class="phase"><i></i>{{ phase }}　 /　 全知视角</div>
+              <h2>{{ hero ? label(hero) : nightActor || '主持人' }}<small v-if="hero">{{ zh(hero.role) }}</small></h2>
+              <div class="caption" aria-live="polite">
+                <h3>{{ current.type==='wolf_chat'?'狼队密谈':spoken?'公开发言':phase }} <small v-if="pages.length>1">{{ page+1 }} / {{ pages.length }}</small></h3>
+                <p><span v-for="(part,i) in words" :key="i" :class="{keyword:part.color}" :style="{color:part.color}">{{ part.word }}</span><i v-if="shown<fullLength">▍</i></p>
+              </div>
+            </article>
+          </div>
+        </template>
       </div>
-      <article :key="cursor">
-        <small><i class="signal" aria-hidden="true"></i>{{ phases[current.type] || '主持播报' }}　·　全知视角</small>
-        <h2 :title="active?.name">{{ active ? (seatIndex+1) + ' 号　' + active.name : '主持人' }}</h2>
-        <div v-if="active" class="identity" :title="active.model">{{ zh(active.role) }}</div>
-        <div class="scroll" :key="page" aria-live="polite">
-          <section v-if="previousMind" class="mind previous">
-            <h3>角色独白</h3>
-            <p>{{ previousMind }}</p>
-          </section>
-          <section :class="chunk.kind">
-            <h3>{{ chunk.kind === 'mind' ? '角色独白' : current.type === 'wolf_chat' ? '狼队密谈' : ['discussion','mayor_candidacy','campaign','pk'].includes(current.type) ? '公开发言' : '现场播报' }}
-              <small v-if="pages.length>1">{{ page+1 }} / {{ pages.length }}</small>
-            </h3>
-            <p>{{ chunk.text.slice(0, shown) }}<i v-if="shown < fullLength">▋</i></p>
-          </section>
-        </div>
-      </article>
+      <div v-if="exporting && !intro && !outro" class="cover-title">{{ coverTitle }}</div>
     </div>
     <footer>
       <button @click="step(-1)" :disabled="!cursor && !page">上一条</button>
@@ -351,249 +475,228 @@ function play() {
 </template>
 
 <style scoped>
-.budget-alert.provider-alert { width: min(92%, 640px); white-space: normal; overflow-wrap: anywhere; color: #ffcece; border-color: #fd7878; background: #330e17; pointer-events: auto; user-select: text; }
-.budget-alert { position:absolute; z-index:110; top:10%; left:50%; transform:translateX(-50%); background:#291d10; color:#ffdc84; border:1px solid #a88342; padding:4px 10px; font-size:13px; pointer-events:none; }
 .forest {
-  --mint: var(--accent, #62f6b1);
-  --edge: #27423e;
-  --panel: #0c1417;
-  position: relative;
-  container-type: inline-size;
-  background: #060d10;
-  border: 1px solid var(--edge);
-  color: var(--text);
-  margin: 8px 2px 22px;
+  --mint:#70f9cf;
+  color:#effcfb; background:#051217;
+  margin:10px auto 25px; border:1px solid #254448;
+  font-family:"Microsoft YaHei","PingFang SC",sans-serif;
+  outline:none; isolation:isolate;
 }
-.forest:focus-visible { outline: 1px solid var(--mint); }
-header, footer {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 12px 18px;
-  background: var(--panel);
-  color: var(--text2);
+.forest * { box-sizing:border-box; }
+.tools,footer,.tips {
+  display:flex; align-items:center; gap:9px; flex-wrap:wrap;
+  padding:10px 14px; color:#a5c7c8; font-size:13px;
 }
-header { border-bottom: 1px solid var(--edge); min-height: 59px; }
-header b { color: var(--mint); font-size: 22px; letter-spacing: .14em; }
-.stage-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  margin-left: auto;
-  gap: 8px clamp(10px, 2cqw, 28px);
+.tools b { color:var(--mint); font-size:19px; letter-spacing:3px; margin-right:auto }
+.tips { color:#8ba3ac; padding-top:0; font-size:12px }
+.tools button,footer button,footer select {
+  background:#0d1e25;border:1px solid #335457;font:inherit;
+  padding:7px 11px;cursor:pointer;color:#e5fffb;white-space:nowrap;
 }
-.stage-actions span { white-space: nowrap; font: 600 15px var(--mono); color: var(--text); }
-.tools { display: flex; gap: 8px; }
-.tools button, footer button, footer select {
-  padding: 8px 13px;
-  background: #111f22;
-  color: #d1e8e2;
-  border: 1px solid #36504e;
-  cursor: pointer;
-  font: 500 14px var(--font);
+.tools button.preset { color:var(--mint); border-color:#357c6d }
+.forest button:hover:not(:disabled),footer .play {background:var(--mint);color:#021513}
+.forest button:disabled {opacity:.45;cursor:default}
+footer input {flex:1;min-width:95px;accent-color:var(--mint)}
+.notice { background:#241612; color:#ffbf97; padding:8px 16px; overflow-wrap:anywhere }
+.screen {
+  aspect-ratio:16/9;
+  width:100%; margin:auto; position:relative; overflow:hidden;
+  isolation:isolate; container-type:inline-size;
+  background:linear-gradient(#03101988,#031019aa),url('../assets/sky.png') center/cover;
+  --signal:#74f9d3;
 }
-.tools button { font-size: 13px; }
-.forest button:enabled:hover, footer select:hover { border-color: var(--mint); color: var(--mint); }
-footer { border-top: 1px solid var(--edge); font-family: var(--mono); }
-footer input { flex: 1; min-width: 100px; accent-color: var(--mint); }
-footer button:disabled { opacity: .4; cursor: default; }
-footer .play, footer .play:enabled:hover { background: var(--mint); color: #031611; border-color: var(--mint); font-weight: bold; }
-.scene { display: grid; grid-template-columns: 60% minmax(0, 1fr); }
-.room { position: relative; aspect-ratio: 1; width: 100%; min-width: 0; isolation: isolate; align-self: center; overflow: hidden; }
-.room::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: url('../assets/den.png') center/cover;
-  image-rendering: pixelated;
-  transition: filter .45s steps(5);
+.vertical .screen {width:min(100%,500px); aspect-ratio:9/16}
+.forest.clean {position:fixed; inset:0; z-index:9999; background:#000; display:grid; place-items:center; border:none; margin:0}
+.forest.clean .screen {width:min(100vw,177.777778dvh);max-width:none}
+.forest.clean.vertical .screen {width:min(100vw,56.25dvh)}
+.clean :is(.tools,footer,.tips){display:none}
+.clean .notice {position:absolute;z-index:300;max-width:80%;top:1%;font-size:12px}
+.safe {position:absolute; inset:6% 3% 5%;display:flex;flex-direction:column;min-height:0}
+/* Keep the same center and crop in preview, recording and exported frames. */
+.vertical .safe {inset:12% 6%}
+.sprite {background:url('../assets/actors.png') var(--x) var(--y)/400% 400% no-repeat;image-rendering:pixelated;aspect-ratio:1}
+.sprite.bust {background-image:url('../assets/busts.png')}
+.hud {flex:none;background:#06161bf7;border:1px solid #26585b;box-shadow:0 .35cqw #010607;margin-bottom:1cqw;font-size:1.22cqw}
+.tracker,.intel,.survivors,.groups,.potions,.checks {display:flex;align-items:center}
+.tracker,.intel {justify-content:space-between;gap:1cqw;padding:.37cqw 1.3cqw;white-space:nowrap}
+.tracker>b {color:var(--mint);letter-spacing:.09em;font-size:1.5cqw}
+.survivors {gap:.65cqw}
+.survivors span {position:relative;width:3.85cqw;background:#15262e;border-bottom:.19cqw solid var(--model)}
+.survivors i {display:block;width:100%;position:relative;font-style:normal}
+.survivors strong {display:block;letter-spacing:0;line-height:1.45;font-size:1.06cqw;text-align:center;white-space:nowrap;color:#a4e7ff;background:#08191f}
+.survivors .pack-role strong {color:#ff909a}
+.survivors .power-role strong {color:#d9b6ff}
+.survivors small {position:absolute;left:-.2cqw;bottom:0;color:white;background:#02121bd9;font:bold 1cqw monospace;padding:0 .17cqw}
+.survivors .gone i {filter:grayscale(1) brightness(.46)}
+.survivors .gone strong {color:#b4c6cc}
+.survivors .gone {border-color:#4c616b}
+.gone i:after {content:'';position:absolute;top:45%;left:-5%;width:110%;height:2px;background:white;transform:rotate(-45deg)}
+.groups {gap:1cqw}
+.groups span:first-child,.red {color:#ff909a!important}
+.groups span:nth-child(2){color:#d1acff}
+.groups span:last-child {color:#93e0fa}
+.groups b {font:800 1.7cqw monospace}
+.intel {border-top:1px solid #173840;color:#b7d0d4;font-size:1.1cqw;line-height:1.45}
+.intel>b {color:#ffd686}
+.potions {color:#80ffd3}
+.potions span+span {color:#dca2ff}
+.potions .spent {color:#7c949c;text-decoration:line-through}
+.checks {gap:.7cqw;flex-wrap:wrap;justify-content:flex-end}
+.checks b {color:var(--mint)}
+.scene {display:grid;grid-template-columns:56fr 40fr;gap:1.2cqw;min-height:0;flex:1}
+.room {position:relative;min-width:0;min-height:0;isolation:isolate;border:1px solid #316164;overflow:hidden;container-type:inline-size}
+.backdrop {position:absolute;content:'';inset:0;background:linear-gradient(#00111c11,#02121d3d),url('../assets/inn.png') center/cover;image-rendering:pixelated;z-index:-2}
+.night .backdrop {background-image:linear-gradient(#040d27aa,#05071a9c),url('../assets/den.png')}
+.room:after {content:'';position:absolute;inset:12% 11%;z-index:-1;border-radius:50%;border:1px solid #8effe387;background:radial-gradient(ellipse,#082929b0,#082025cc);box-shadow:0 0 0 .6cqw #031c2199,inset 0 0 3cqw #0009}
+.night .room:after {border-color:#6d83bf55;background:#020418a6}
+.actor {position:absolute;transform:translate(-50%,-50%);width:13%;text-align:center}
+.actor .sprite {width:100%;filter:drop-shadow(0 .4cqw .5cqw #000)}
+.actor b {display:block;width:max-content;position:relative;left:50%;transform:translateX(-50%);color:var(--model);background:#041014f7;border:1px solid var(--model);font-size:1.95cqw;line-height:1.45;white-space:nowrap;margin-top:-3%;padding:0 .48cqw;box-shadow:0 .32cqw #05090d}
+.actor:nth-child(n+10) b {font-size:1.83cqw}
+.night .actor:not(.talking) .sprite {filter:brightness(.35) saturate(.5)}
+.night .actor:not(.talking) b {color:#c0cbd4;border-color:#475a6c}
+.actor.talking .sprite {filter:drop-shadow(0 0 1.5cqw var(--glow)) brightness(1.24);animation:float 1s alternate infinite steps(4)}
+.actor.talking b {color:#030c12;background:var(--model);font-weight:900}
+.actor.fallen .sprite {filter:grayscale(1) brightness(.4)!important}
+.fallen b {text-decoration:line-through;color:#8897a1;border-color:#435059}
+.actor.dim .sprite {opacity:.45}
+.tied b {border-color:#ff5065}
+.chips {position:absolute;right:-6%;top:5%;font:800 2.3cqw/1.4 monospace;background:#ffce6d;color:#241304;padding:0 .5cqw}
+.focus,.seal,.tally {position:absolute;top:49%;left:50%;transform:translate(-50%,-50%);z-index:36;width:41%;text-align:center}
+.focus {display:flex;flex-direction:column;align-items:center;gap:1.65cqw}
+.portrait {width:61%;padding:.7cqw;background:#05151f;border:2px solid var(--model);box-shadow:0 0 0 .5cqw #030910,0 0 4cqw color-mix(in srgb,var(--glow) 62%,transparent);animation:pop .22s steps(5)}
+.bubble + .portrait {width:46%}
+.packed .actor {width:10.5%}
+.packed .actor b {font-size:1.8cqw}
+.packed .bubble + .portrait {width:44%}
+.focus:has(.bubble){top:51%}
+.portrait .sprite {width:100%;background-color:#112939;background-image:url('../assets/busts.png'),radial-gradient(ellipse at bottom,color-mix(in srgb,var(--model) 45%,#0b1822),#071323);background-size:400% 400%,100% 100%;background-position:var(--x) var(--y),center}
+.portrait.suspicious .sprite {background-image:url('../assets/doubt.png')}
+.portrait.tense .sprite {background-image:url('../assets/panic.png')}
+.bubble + .portrait strong {font-size:1.96cqw;letter-spacing:-.04em;text-align:center}
+.portrait strong {display:block;background:var(--model);color:#021217;font-size:2.5cqw;line-height:1.5;padding:.2cqw;white-space:nowrap}
+.bubble {white-space:normal;width:100%;position:relative;z-index:1;padding:.9cqw 1.4cqw 1.3cqw;background:#fff6de;color:#111b25;font-size:2.22cqw;line-height:1.31;text-align:left;font-weight:700;border:.45cqw solid #09101b;box-shadow:0 0 0 .25cqw var(--model);overflow-wrap:anywhere;animation:pop .15s steps(4)}
+.bubble b {display:inline;color:#604978;font-size:1.85cqw;letter-spacing:.08em;margin-bottom:.35cqw}
+.bubble:after {content:'';position:absolute;bottom:-1.6cqw;left:45%;border:1.9cqw solid transparent;border-top:2.2cqw solid #fff6de;border-bottom:0}
+.seal,.tally {text-shadow:0 .3cqw #011;font-weight:800;color:#bcfff3;font-size:4.1cqw}
+.tally {display:grid;font-size:3.1cqw;gap:.8cqw}
+.tally span{color:#fff}
+article {--model:#7aeacc;background:linear-gradient(145deg,#10272cfa,#040d16fa 85%);border:1px solid #30505a;position:relative;min-width:0;padding:3cqw 2.3cqw 1cqw;box-shadow:inset 0 .28cqw var(--model);animation:enter .18s steps(4)}
+.phase,h3 {color:var(--model);font-size:1.28cqw;letter-spacing:.09em}
+.phase i {display:inline-block;width:.58em;height:.58em;margin-right:.7em;background:var(--model);box-shadow:0 0 .7em var(--model)}
+article h2 {color:#f5ffff;display:flex;align-items:center;gap:1cqw;font:bold 2.85cqw/1.25 var(--font,sans-serif);margin:1.15cqw 0 2.1cqw}
+article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);color:var(--model);font-size:1.28cqw;padding:.3cqw .65cqw;white-space:nowrap}
+.caption {border-top:1px solid #376164;padding-top:1.45cqw}
+.caption h3 {margin:0 0 .65cqw;display:flex;justify-content:space-between}
+.caption p {margin:0;font-size:2.08cqw;color:#f5f9ff;line-height:1.64;font-weight:600;overflow-wrap:anywhere;white-space:pre-wrap}
+.caption i {color:var(--model)}
+.keyword {font-size:1.16em;font-weight:900;line-height:1;text-shadow:0 0 .42em color-mix(in srgb,currentColor 33%,transparent)}
+.vertical .hud {margin-bottom:1.7cqw}
+.vertical .tracker,.vertical .intel {padding:.9cqw 1.4cqw;font-size:2.4cqw;gap:1cqw}
+.vertical .tracker {display:grid;grid-template-columns:1fr auto;gap:.55cqw}
+.vertical .survivors {grid-column:1/-1;grid-row:2;justify-content:center;gap:.58cqw}
+.vertical .survivors span {width:7cqw}
+.vertical .survivors:has(span:nth-child(11)) span {width:calc(100% / 12 - .55cqw)}
+.vertical .survivors strong {font-size:1.9cqw}
+.vertical .survivors:has(span:nth-child(11)) strong {font-size:1.63cqw}
+.vertical .survivors small {font-size:2.1cqw}
+.vertical .tracker .groups {justify-self:end}
+.vertical .groups {gap:.65cqw;font-size:2.2cqw}
+.vertical .groups b,.vertical .tracker>b {font-size:2.65cqw}
+.vertical .checks {gap:.7cqw;max-width:43%;white-space:normal}
+.vertical .scene {grid-template-columns:100%;grid-template-rows:76cqw minmax(0,1fr);gap:1.6cqw}
+.vertical article {padding:2.1cqw 3.4cqw}
+.vertical article h2 {font-size:4.5cqw;margin:.85cqw 0 1.6cqw}
+.vertical .phase,.vertical article h2 small,.vertical h3 {font-size:2.45cqw}
+.vertical .caption {padding-top:1.35cqw}
+ .vertical .caption p {font-size:3.8cqw;line-height:1.4}
+.vertical .phase {display:none}
+.vertical article h2 {margin:.65cqw 0 1cqw}
+.vertical .caption h3 {margin-bottom:.4cqw}
+.vertical .room .bubble {font-size:2.3cqw}
+.vertical .room .actor b {padding-inline:.25cqw}
+.card,.cut,.countdown {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0;position:relative}
+.card {gap:1.45cqw}
+.marquee {text-align:center;color:var(--signal);flex:none;text-shadow:0 .3cqw .5cqw #030816}
+.kicker,.cut small {font:700 1.03cqw/1.3 monospace;letter-spacing:.36em}
+.intro-status {margin-left:1.25em;letter-spacing:.04em;color:#fff4c6}
+.marquee h1,.cut h1,.countdown b {font-size:4.6cqw;letter-spacing:.1em;line-height:1.14;margin:.35cqw 0;color:#fff8d2;text-shadow:0 .28cqw #8e5530,0 .5cqw #031019;font-weight:1000}
+.byline,.form-key {font-size:1.16cqw;color:#d4e7e7;letter-spacing:.11em}
+.form-key {font-size:1cqw;letter-spacing:0}
+.form-key span,.result b {color:var(--mint)}
+.form-key em,.bad {color:#ff8387!important;font-style:normal}
+.lineup {display:grid;width:94%;grid-template-columns:repeat(var(--cols),1fr);gap:1cqw;place-content:center;justify-content:center;min-height:0}
+.member {position:relative;display:flex;flex-direction:column;align-items:center;padding:.55cqw;background:linear-gradient(160deg,color-mix(in srgb,var(--model) 19%,#031716),#06121a 70%);border:1px solid color-mix(in srgb,var(--model) 65%,#062021);box-shadow:0 .32cqw #010812;overflow:hidden;min-width:0}
+.member .sprite {height:9.1cqw;flex:none}
+.member strong {color:var(--model);font-size:1.48cqw;line-height:1.45;white-space:nowrap}
+.member>b,.result {font:bold 1.27cqw/1.35 monospace}
+.form {display:flex;gap:.42cqw;margin:.35cqw 0 .1cqw}
+.form i {width:1.12cqw;height:.37cqw;background:#2b454f}
+.form .won {background:var(--mint)}
+.form .lost {background:#ff7377}
+.result {display:flex;justify-content:center;gap:.62cqw;align-items:center}
+.result em {color:#c2e3ee;font-style:normal}
+.outro .sprite {height:7.5cqw}
+.awards {display:grid;grid-template-columns:repeat(4,1fr);gap:.9cqw;width:94%}
+.awards div {display:grid;gap:.18cqw;padding:.65cqw 1.15cqw;background:#04141aeb;border-left:.25cqw solid var(--model,#58727e);position:relative}
+.awards span {color:#ffda90;font-size:1.18cqw}
+.awards b {font-size:1.55cqw;color:var(--model)}
+.awards small {position:absolute;top:.73cqw;right:.75cqw;font-size:1.04cqw;color:#cadfef}
+.vertical .card {gap:3cqw}
+.vertical .card:not(.outro) {
+  display:grid;
+  grid-template-columns:100%;
+  grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);
 }
-.night .room::before { filter: brightness(.73) hue-rotate(26deg); }
-.actor, .closeup, .seal { position: absolute; transform: translate(-50%,-50%); text-align: center; }
-.sprite {
-  background-image: var(--sprite);
-  background-size: 400% 400%;
-  background-position: var(--x) var(--y);
-  image-rendering: pixelated;
-  aspect-ratio: 1;
-  filter: var(--tint);
-}
-.actor::before { content:''; position:absolute; inset:78% 12% 1%; border-radius:50%; background:#030810c9; box-shadow:0 3px 6px #050713; }
-.actor b {
-  font-size: clamp(11px,1.2vw,17px);
-  position: absolute;
-  bottom: -7px;
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: 139%;
-  box-sizing: border-box;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  background: #061013f7;
-  color: #ecfff9;
-  border: 1px solid #55817b;
-  padding: 1px 7px;
-  line-height: 1.45;
-  box-shadow: 0 2px #05090d;
-}
-.actor.right .sprite { scale: -1 1; }
-.actor:not(.talking) { filter: brightness(.9) drop-shadow(0 3px 2px #0009); }
-.actor.talking { filter: drop-shadow(0 0 3px #b2ffdc) drop-shadow(0 0 12px #22f9b4); }
-.talking .sprite { animation: bob 1s infinite alternate steps(3); }
-.talking b { background: var(--mint); color: #071610; }
-.actor.fallen { filter: grayscale(1); opacity: .42; }
-.fallen b { text-decoration: line-through; }
-.actor.dim { opacity: .32; }
-.actor.tied { filter: drop-shadow(0 0 6px #ff5e96); }
-.crowded .actor b span { display: none; }
-.closeup, .seal, .tally, .flip {
-  left: 50%;
-  top: 50%;
-  z-index: 101;
-  width: 38%;
-  pointer-events: none;
-}
-.closeup {
-  padding: 1%;
-  background: #071416;
-  border: 1px solid #5ec29e;
-  box-shadow: 0 0 0 3px #050f12, 0 10px 24px #000b, 0 0 24px #37edac3b;
-  animation: focus-in .32s steps(7) both;
-}
-.closeup::after {
-  content: '';
-  position: absolute;
-  inset: -3px;
-  --corner: linear-gradient(var(--mint),var(--mint));
-  background:
-    var(--corner) left top, var(--corner) right top,
-    var(--corner) left bottom, var(--corner) right bottom,
-    var(--corner) left top, var(--corner) right top,
-    var(--corner) left bottom, var(--corner) right bottom;
-  background-size: 11% 3px,11% 3px,11% 3px,11% 3px,3px 11%,3px 11%,3px 11%,3px 11%;
-  background-repeat: no-repeat;
-  pointer-events:none;
-}
-.portrait {
-  aspect-ratio: 1;
-  overflow: hidden;
-  border: 1px solid #34725f;
-  background: repeating-linear-gradient(transparent 0 3px,#04141933 3px 4px),
-              radial-gradient(ellipse at 50% 80%,#207869,#0d302f 62%,#091a20);
-}
-.portrait .sprite {
-  width: 100%;
-  background-image: url('../assets/busts.png');
-  animation: breathe 2.4s steps(4) infinite alternate;
-}
-.closeup.suspicious .sprite { background-image: url('../assets/doubt.png'); }
-.closeup.tense .sprite { background-image: url('../assets/panic.png'); }
-.portrait-tag { display: flex; align-items: center; gap: 8%; margin-top: 3%; font-size: clamp(12px,1.6cqw,23px); font-weight: bold; }
-.portrait-tag strong { font: 800 1em/1.4 var(--mono); padding-inline: 7%; color: #051610; background: var(--mint); }
-.portrait-tag span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: .12em; }
-.seal { font-size:clamp(16px,2.3vw,34px); text-shadow:0 2px 4px #000; color:var(--mint); letter-spacing:.12em; }
-.tally,.flip { position:absolute; transform:translate(-50%,-50%); z-index:102; text-align:center; color:#effff7; text-shadow:2px 2px #040b12; }
-.tally { display:grid; gap:3px; font-size:clamp(12px,1.7cqw,23px); max-height:38%; overflow:hidden; }
-.tally b,.flip b { color:var(--mint); }
-.tally span { font-family:var(--mono); }
-.chips { position:absolute; bottom:12%; left:50%; transform:translateX(-50%); display:flex; flex-wrap:wrap; justify-content:center; width:98%; }
-.chips i { width:13px; height:13px; background:var(--mint); border:2px solid #185745; box-shadow:inset -2px -2px #27bc89,0 2px #061b12; animation:drop .28s steps(4); }
-.flip { width:29%; background:#0c1c20; border:4px double var(--mint); padding:5px; animation:flip .55s steps(7); font-size:clamp(13px,2cqw,29px); }
-article {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  border-left: 1px solid var(--edge);
-  background: linear-gradient(150deg,#112323 0%,#0a1317 45%,#090e12);
-  padding: clamp(16px,3cqw,48px) 6% 18px;
-  animation: slide .25s steps(5);
-}
-.signal {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin: 0 11px 2px 0;
-  background: var(--mint);
-  box-shadow: 0 0 8px #53efb789;
-}
-article small { color: var(--mint); letter-spacing: .1em; }
-article h2 { color: #f2fffa; font-size:clamp(24px,2.7cqw,40px); margin:12px 0 0; }
-article h2, .identity { overflow-wrap: anywhere; }
-.identity { font:15px/1.5 var(--mono); color:#a3bdbc; margin-top:5px; }
-.scroll { overflow-wrap:anywhere; scrollbar-color:#44846b #0a1516; }
-.mind,.speech { margin-top:18px; padding:14px 18px; border:1px solid #25393b; }
-.mind { background:#161c2a; color:#dadcf8; border-left:3px solid #a499ec; }
-.mind.previous { opacity:.78; }
-.speech { background:#0d1b1c; color:#edfaf5; border-top:2px solid var(--mint); animation:slide .2s steps(4); }
-article h3 { font-size:14px; margin:0 0 8px; color:#bdb3ff; }
-article .speech h3, article i { color:var(--mint); }
-article h3 small { float:right; letter-spacing:0; color:inherit; }
-article p { font-size:clamp(17px,1.65cqw,25px); line-height:1.62; color:inherit; white-space:pre-wrap; }
-article .mind p { font-size:clamp(14px,1.28cqw,19px); line-height:1.5; }
-article i { animation:blink .6s steps(2) infinite; }
-@keyframes focus-in{from{left:var(--origin-x);top:var(--origin-y);transform:translate(-50%,-50%) scale(.3)}}
-@keyframes bob{to{transform:translateY(-5px)}}
-@keyframes slide{from{opacity:.3;transform:translateX(8px)}}
-@keyframes blink{to{opacity:0}}
-@keyframes breathe{to{transform:translateY(-1.5%) scale(1.015)}}
-@keyframes drop{from{transform:translateY(-32px);opacity:0}}
-@keyframes flip{from{transform:translate(-50%,-50%) rotateY(90deg)}}
-@container(max-width:820px){
-  .actor b{font-size:clamp(10px,2.2cqw,15px);padding:0 3px}
-  .portrait-tag{font-size:clamp(12px,3.3cqw,19px)}
-  .seal{font-size:clamp(16px,4.3cqw,28px)}
-  .tally{font-size:clamp(11px,3cqw,17px)}
-  .scene{grid-template-columns:1fr}
-  article{border-left:none;border-top:1px solid var(--edge);padding:16px;min-height:210px}
-  footer input{flex-basis:100%;order:6}
-}
-.vertical{max-width:min(100%,540px);margin-inline:auto;aspect-ratio:9/16;display:flex;flex-direction:column}
-.vertical .scene{display:flex;flex-direction:column;flex:1}
-.vertical .room{flex:none}
-.vertical article{border:0;padding:3% 5%;flex:1}
-.vertical article h2{font-size:22px;margin:2px 0}
-.vertical article p{font-size:16px}
-.vertical article .mind,.vertical article .speech{padding:9px 12px;margin-top:9px}
-.vertical article .mind p{font-size:14px}
-.vertical footer{gap:6px;padding:8px}
-.vertical footer input{order:7;flex-basis:100%}
-.vertical .actor b{font-size:11px;padding:0 2px}
-.clean footer{display:none}
-.clean .tools{opacity:0}
-.clean header:hover .tools,.clean .tools:focus-within{opacity:1}
-@container(max-width:780px){
-article{padding:14px}
-article h2{margin:4px 0}
-article .mind,article .speech{margin-top:12px;padding:12px}
-header,footer{font-size:13px;gap:6px;padding:8px}
-header b{font-size:18px}
-footer button,footer select{padding:6px;font-size:13px}
-}
+.vertical .card:not(.outro) .marquee {align-self:end}
+.vertical .form-key {align-self:start;justify-self:center}
+.vertical .lineup {width:100%;gap:1.4cqw}
+.vertical .member {padding:1.1cqw .35cqw}
+.vertical .member .sprite {height:16cqw}
+.vertical .member strong {font-size:2.65cqw}
+.vertical .member>b,.vertical .result {font-size:2.43cqw}
+.vertical .form {gap:.65cqw;margin:.75cqw 0}
+.vertical .form i {width:2.25cqw;height:.85cqw}
+.vertical .marquee h1 {font-size:8.45cqw;margin:1.5cqw 0}
+.vertical .kicker,.vertical .byline,.vertical .form-key {font-size:2.5cqw}
+.vertical .outro .sprite {height:12cqw}
+.vertical .outro .member {padding:.5cqw 0}
+.vertical .awards {grid-template-columns:1fr 1fr;gap:1.6cqw;width:100%}
+.vertical .awards div {padding:1.3cqw 2cqw;border-left-width:.6cqw}
+.vertical .awards b {font-size:3.1cqw}
+.vertical .awards span {font-size:2.65cqw}
+.vertical .awards small {font-size:2.35cqw;top:1.4cqw;right:1.3cqw}
+.screen:has(.card,.cut,.countdown) {background-image:linear-gradient(#0618223b,#02101a97 54%,#020c19ed),url('../assets/sky.png')}
+.screen:has(.cut) {background-image:radial-gradient(ellipse,#03213585,#020f24fa),url('../assets/sky.png')}
+.cut,.countdown {color:#92ffe3;text-align:center;animation:flash .28s steps(5)}
+.cut small {font-size:1.8cqw;margin-bottom:1.3cqw}
+.cut h1,.countdown b {font-size:14cqw;letter-spacing:.08em;text-shadow:0 .45cqw #035752,0 0 3cqw #28f6d66b;animation:slam .24s steps(5)}
+.cut strong {margin-top:2.2cqw;font-size:2.8cqw;color:white;letter-spacing:.2em}
+.blast,.shot {color:#ff7576}
+.blast h1,.shot h1 {color:#fff1dc;text-shadow:0 .5cqw #9b2036,0 0 4cqw red}
+.screen:has(.blast){animation:quake .45s steps(2),redflash .38s steps(5);background-image:radial-gradient(#77162290,#230310e6),url('../assets/den.png')}
+.screen:has(.shot){background-image:linear-gradient(125deg,#06091acc 48%,#ffcf7d 49%,#58221c 50%,#0c0d16e6 51%),url('../assets/den.png')}
+.screen:has(.peace) {background-image:radial-gradient(#156c4fc9,#011e1cdb),url('../assets/sky.png')}
+.peace h1 {color:#aeffdb;text-shadow:0 0 4cqw #52ffae,0 .5cqw #1b8062}
+.vertical .cut h1,.vertical .countdown b {font-size:21cqw}
+.vertical .cut small,.vertical .cut strong {font-size:4.5cqw}
+.cover-title {position:absolute;left:5%;top:1%;color:#fff6c8;font-size:2.05cqw;line-height:1.2;letter-spacing:.08em;font-weight:1000;text-shadow:0 2px #041423}
+.vertical .cover-title {top:4%;left:6%;right:6%;text-align:center;font-size:4.5cqw}
+.printing * {animation:none!important;transition:none!important}
+@keyframes float {to{transform:translateY(-.75cqw)}}
+@keyframes pop {from{opacity:.4;transform:scale(.91)}}
+@keyframes enter {from{opacity:.5;transform:translateX(.65cqw)}}
+@keyframes flash {from{opacity:.3}}
+@keyframes slam {from{transform:scale(1.45)}}
+@keyframes redflash {from{box-shadow:inset 0 0 23cqw #ff2145}}
+@keyframes quake {20%,60%{transform:translate(.4%,.5%)}40%,80%{transform:translate(-.5%,-.3%)}}
 @media(prefers-reduced-motion:reduce){.forest *{animation:none!important}}
-.forest.clean.vertical{height:auto;aspect-ratio:9/16}
-.forest.clean.vertical .scene{min-height:0}
-.forest.clean.vertical article{min-height:0;overflow:auto}
-.forest.clean.vertical .scroll{min-height:0;overflow:auto}
-.forest.clean.vertical article .identity{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex-shrink:0}
-.forest.vertical .room{aspect-ratio:1}
-.vertical .portrait-tag{font-size:clamp(12px,3.3cqw,18px)}
-.vertical .seal{font-size:clamp(16px,4.3cqw,24px)}
-.forest.vertical article .scroll{font-size:clamp(14px,3.3cqw,18px)}
-.forest.vertical article .speech p{font-size:inherit}
-.forest.vertical article .mind p{font-size:clamp(13px,3cqw,16px)}
-.forest.vertical .tally{font-size:clamp(10px,3.1cqw,15px)}
-.forest.vertical .flip{font-size:clamp(12px,3.6cqw,18px)}
-@container(max-width:450px){
-  .stage-actions { width:100%; justify-content:space-between; }
-  .tools button { padding:6px 8px; font-size:12px; }
-  .stage-actions span { font-size:13px; }
-  .forest article{padding:8px}
-  .forest article .mind,.forest article .speech{margin-top:5px;padding:5px 9px}
-  .forest article h3{margin-bottom:3px}
-  .forest .actor b{font-size:10px;padding:0 3px}
-  .forest .chips i{width:7px;height:7px;border-width:1px}
+@media(max-width:720px){
+ .tools,footer{gap:6px;padding:8px}
+ .tools button,footer button,footer select{font-size:12px;padding:6px}
+ footer input{order:6;flex-basis:100%}
+ .tips{font-size:11px;line-height:1.5}
 }
-.chips i.half{clip-path:inset(0 50% 0 0)}
+.checks:has(b:nth-of-type(7)){font-size:.9cqw;column-gap:.35cqw}
+.vertical .checks:has(b:nth-of-type(7)){font-size:1.94cqw}
 </style>

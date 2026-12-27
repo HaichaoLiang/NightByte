@@ -11,7 +11,7 @@
     <div v-else-if="error" class="error">{{ error }}</div>
 
     <template v-else-if="(isLive ? sseState.gameType : game?.game_type) === 'werewolf'">
-      <WolfStage :events="isLive ? liveEvents : logs" :players="inspectorPlayers" :live="isLive" />
+      <WolfStage :game-id="id" :finished="!isLive || sseState.status === 'finished'" :events="isLive ? liveEvents : logs" :players="inspectorPlayers" :live="isLive" />
       <div v-if="isLive" class="game-controls">
         <button v-if="sseState.status === 'running'" class="btn-warning btn-large" @click="pause">暂停比赛</button>
         <button v-if="sseState.status === 'paused'" class="btn-primary btn-large" @click="resume">继续比赛</button>
@@ -277,15 +277,14 @@ const finishedState = computed(() => {
 })
 
 async function loadFinishedGame() {
-  try {
-    const [g, l] = await Promise.all([
-      fetchGame(props.id),
-      fetchGameLogs(props.id),
-    ])
-    game.value = g
-    logs.value = l
-    isLive.value = false
-  } catch {}
+  const [recording, events] = await Promise.all([
+    fetchGame(props.id),
+    fetchGameLogs(props.id),
+  ])
+  if (!Array.isArray(events) || !events.length) throw new Error('本局没有可播放的回放记录。')
+  game.value = recording
+  logs.value = events
+  isLive.value = false
 }
 
 onMounted(async () => {
@@ -307,7 +306,7 @@ onMounted(async () => {
       }
     }
   } catch (e) {
-    error.value = e.message
+    error.value = '对局加载失败：' + e.message
   }
   loading.value = false
 })
