@@ -305,12 +305,15 @@ class Referee {
     }
   }
 
-  async explode(i) {
+  async explode(i, scheduled = false) {
     const g = this.g
     const p = g.players[i]
     if (!p.alive || !engine.isWolf(p.role)) return
     this.interrupts.delete(i)
     if (this.electing) g.mayor = null
+    if (scheduled && g.enableThoughts) {
+      this.emit('thought',{player:p.name,kind:'explode',thought:neutralNote,source:'neutral'})
+    }
     const message = p.name+' 自爆出局。'+(this.electing?'警徽流失。':'')+'今天的讨论和投票结束。'
     this.emit('explosion',{player:p.name, duringElection:this.electing,message},message)
     // An election happens before the death notice. Resolve the suicide and
@@ -338,7 +341,7 @@ class Referee {
     for (const [wolf, after] of this.interrupts) {
       if (after === i && g.players[wolf].alive) {
         this.interrupts.delete(wolf)
-        await this.explode(wolf)
+        await this.explode(wolf,true)
         return false
       }
     }

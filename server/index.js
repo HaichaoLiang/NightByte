@@ -72,6 +72,16 @@ function completionData(game) {
   };
 }
 
+function attachRecording(entry, game) {
+  entry.gameRef = game;
+  if (game.gameType !== 'werewolf') return;
+  try {
+    entry.opening = elo.getRecordingForm(game.id, game.players, {created_at:game.createdAt});
+  } catch (error) {
+    console.error('[recording] 无法载入赛前战绩', game.id, error.message);
+  }
+}
+
 function finishRecording(entry, game, interval, error) {
   clearInterval(interval);
   if (!game) {
@@ -82,6 +92,7 @@ function finishRecording(entry, game, interval, error) {
     console.error('[recording] 对局异常', game.id, error.message);
     game.errorStatus = true;
   }
+  game.finishedAt ??= new Date().toISOString();
   const done = completionData(game);
   if (!checkpoint(game)) {
     done.saveError = '对局写入数据库失败。回放和会话暂存在内存中，请在重启服务前重试保存。';
@@ -100,7 +111,7 @@ function unsavedRecording(id) {
   const { gameRef:game, doneData:done } = entry;
   return {
     id, game_type:game.gameType, model:game.model, player_count:game.players.length,
-    created_at:game.createdAt, rounds:game.round, players:done.players, winner:game.winner,
+    created_at:game.createdAt, finished_at:game.finishedAt, rounds:game.round, players:done.players, winner:game.winner,
     win_reason:game.winReason, status:done.status, saveError:done.saveError,
     tokens_input:done.tokensInput, tokens_output:done.tokensOutput, api_calls:done.apiCalls,
     tokens_cache_read:done.tokensCacheRead, tokens_cache_write:done.tokensCacheWrite,
@@ -250,9 +261,18 @@ api.get('/games/:id', (req, res) => {
 });
 
 api.get('/games/:id/form', (req, res) => {
+  const entry = activeGames.get(req.params.id);
+  const opening = entry?.opening;
+  if (opening && !entry.finished) return res.json(opening);
   const game = unsavedRecording(req.params.id) || db.getGame(req.params.id);
   if (game?.game_type !== 'werewolf') return res.status(404).json({error:'未找到狼人杀对局'});
-  res.json(elo.getRecordingForm(game.id, game.players));
+  const scores = elo.getRecordingForm(game.id, game.players, game);
+  if (opening) {
+    for (const [id, row] of Object.entries(scores)) {
+      if (opening[id]) Object.assign(row, {rating:opening[id].rating, form:opening[id].form});
+    }
+  }
+  res.json(scores);
 });
 
 api.get('/games/:id/logs', (req, res) => {
@@ -437,7 +457,7 @@ api.post('/games/run', async (req, res) => {
       gameRef = game;
 
       // Store game ref for session inspector
-      activeGame.gameRef = game;
+      attachRecording(activeGame, game);
 
       // Link SSE events to game for DB storage
       game._sseEvents = activeGame.events;
@@ -560,7 +580,7 @@ api.post('/games/battle', async (req, res) => {
       },
       onGameRef: (game) => {
         gameRef = game;
-        activeGame.gameRef = game;
+        attachRecording(activeGame, game);
         game._sseEvents = activeGame.events;
         checkpoint(game);
         activeGames.set(game.id, activeGame);

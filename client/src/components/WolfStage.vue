@@ -1,7 +1,8 @@
 <script setup>
 import { computed, ref, watch, onUnmounted, onMounted, nextTick } from 'vue'
-import { buildFrames, castMember, faction, wolf, subtitles, situation, awards } from '../utils/wolfRecording'
+import { buildFrames, assignCast, faction, wolf, subtitles, situation, awards } from '../utils/wolfRecording'
 import { exportCover } from '../utils/recordingCover'
+import MonologueBubble from './MonologueBubble.vue'
 import { zh } from '../utils/zh'
 
 const props = defineProps({ events: Array, players: Array, live: Boolean, gameId:String, finished:Boolean })
@@ -22,25 +23,28 @@ const playing = ref(true)
 const introSeconds = ref(3)
 const speed = ref(1)
 const clean = ref(false)
+const recording = ref(false)
 const technical = new Set(['game_paused','game_resumed','budget_warning','budget_exceeded','provider_error','error','model_pass'])
 const allFrames = computed(() => buildFrames(props.events || []))
 const frames = computed(() => clean.value ? allFrames.value.filter(e=>!technical.has(e.type)) : allFrames.value)
 function setClean(enabled) {
+  if (exporting.value) return
   const previous = allFrames.value.indexOf(current.value)
   clean.value = enabled
   const index = frames.value.indexOf(allFrames.value[previous])
   cursor.value = index >= 0 ? index : Math.max(0, allFrames.value.slice(0,previous).filter(e=>!technical.has(e.type)).length-1)
+  if (index < 0) {
+    page.value = 0
+    resizedPosition = null
+  }
 }
-const seats = computed(() => (frames.value[0]?.players || props.players || []).map(castMember))
+const seats = computed(() => assignCast(frames.value[0]?.players || props.players || []))
 const current = computed(() => frames.value[cursor.value] || {})
 const actionRole = { seer_action: 'seer', witch_decision: 'witch' }
 const speaker = computed(() => {
   const e = current.value
   const named = e.playerName || e.voter || e.player || e.witch || e.from || e.speaker
-  if (e.type === 'wolf_action') {
-    const pack = seats.value.filter(p=>wolf(p) && !state.value.dead.has(p.name))
-    if (pack.length === 1) return pack[0].name
-  }
+  if (e.type === 'wolf_action') return pack.value.length===1 ? pack.value[0].name : ''
   if (named) return named
   const role = actionRole[e.type]
   if (role) return seats.value.find(p => p.role === role)?.name
@@ -60,6 +64,8 @@ const phases = {
 }
 const visible = computed(() => frames.value.slice(0, cursor.value+1))
 const state = computed(() => situation(visible.value))
+const pack = computed(() => seats.value.filter(p=>wolf(p) && !state.value.dead.has(p.name)))
+const acting = p => current.value.type === 'wolf_action' ? pack.value.includes(p) : active.value===p
 const line = computed(() => {
   const e = current.value
   switch (e.type) {
@@ -104,35 +110,48 @@ const shown = ref(0)
 const page = ref(0)
 const stage = ref(null)
 const vertical = ref(false)
-const pageSize = computed(() => vertical.value ? 34 : 56)
-watch(pageSize, (size, oldSize) => {
-  if (card.value) { page.value=0; return }
-  const index = page.value * oldSize
-  page.value = Math.min(Math.floor(index / size), pages.value.length - 1)
+const pageSize = computed(() => vertical.value ? 32 : 56)
+let resizedPosition = null
+watch(pageSize, (_,oldSize) => {
+  if (card.value) { page.value=0; resizedPosition=null; return }
+  const previous = splitPages(dialogue.value,oldSize)
+  const offset = previous.slice(0,page.value).reduce((n,p)=>n+p.text.length,0) + shown.value
+  let start=0
+  for (const [i,part] of pages.value.entries()) {
+    if (offset<=start+part.text.length || i===pages.value.length-1) {
+      if (i!==page.value || chunk.value.text !== previous[page.value]?.text) {
+        resizedPosition=Math.max(0,Math.min(part.text.length,offset-start))
+      }
+      page.value=i
+      break
+    }
+    start+=part.text.length
+  }
 })
-const pages = computed(() => {
+const pages = computed(() => splitPages(dialogue.value,pageSize.value))
+function splitPages(value,limit) {
   const chunks = []
   function add(text) {
     let part = ''
     for (const sentence of text.match(/[^。？！；!?\n]+[。？！；!?\n]*|[。？！；!?\n]+/gu) || []) {
-      if (part && part.length + sentence.length > pageSize.value) {
+      if (part && part.length + sentence.length > limit) {
         chunks.push({ text: part })
         part = ''
       }
       part += sentence
-      while (part.length > pageSize.value) {
-        const split = part.lastIndexOf('，', pageSize.value - 1) + 1
-        const end = split > pageSize.value * .65 ? split : pageSize.value
+      while (part.length > limit) {
+        const split = part.lastIndexOf('，', limit - 1) + 1
+        const end = split > limit * .65 ? split : limit
         chunks.push({ text: part.slice(0, end) })
         part = part.slice(end)
       }
     }
     if (part) chunks.push({ text: part })
   }
-  add(dialogue.value.replace(/\s+/gu,' '))
+  add(value.replace(/\s+/gu,' '))
   return chunks.length ? chunks : [{ text:'' }]
-})
-const chunk = computed(() => pages.value[page.value] || pages.value[0])
+}
+const chunk = computed(() => pages.value[Math.min(page.value,pages.value.length-1)])
 const fullLength = computed(() => chunk.value.text.length)
 const revealPlayer = computed(() => {
   const e = current.value
@@ -142,13 +161,15 @@ const revealPlayer = computed(() => {
   if (e.type === 'dawn' && e.deaths?.length) return seats.value.find(p => p.name === e.deaths[0].name)
   return null
 })
-const balloting = computed(() => ['mayor_vote','vote','runoff'].includes(current.value.type))
+const balloting = computed(() => ['mayor_vote','vote','runoff','vote_reason'].includes(current.value.type))
+const tallyType = computed(() => current.value.type === 'vote_reason' ? (current.value.election ? 'mayor_vote' : 'vote') : current.value.type)
 const counts = computed(() => {
   const result = new Map()
   if (!balloting.value) return result
   for (let i = cursor.value; i >= 0; i--) {
     const e = frames.value[i]
-    if (e.type !== current.value.type) break
+    if (e.type === 'vote_reason') continue
+    if (e.type !== tallyType.value) break
     const name = e.pick || e.targetName || e.target
     if (name && name !== '弃票') result.set(name, (result.get(name) || 0) + (e.weight || 1))
   }
@@ -208,7 +229,27 @@ function delta(p) {
   return n == null ? '—' : (n>0?'+':'')+n
 }
 
-watch([() => props.gameId, () => props.finished, () => frames.value[0]?.gameId], async ([id,done,started],_,onCleanup)=>{
+const recordingId = computed(() => props.gameId || props.events?.[0]?.gameId)
+watch(recordingId, () => {
+  clearInterval(clock)
+  clearPlayback()
+  clearError()
+  countdown.value=0
+  exporting.value=false
+  following.value=false
+  clean.value=false
+  recording.value=false
+  vertical.value=false
+  playing.value=true
+  speed.value=1
+  cursor.value=0
+  page.value=0
+  shown.value=0
+  resizedPosition=null
+  form.value={}
+}, {flush:'sync'})
+
+watch([recordingId, () => props.finished, () => !!props.events?.length], async ([id,done,started],_,onCleanup)=>{
   if (!id || !started) return
   const request = new AbortController()
   onCleanup(()=>request.abort())
@@ -223,18 +264,26 @@ watch([() => props.gameId, () => props.finished, () => frames.value[0]?.gameId],
 
 let clock
 function leaveRecording() {
+  if (exporting.value) return
   clearInterval(clock)
   countdown.value=0
+  recording.value=false
   setClean(false)
 }
 function enterClean() {
+  if (exporting.value) return
+  clearError()
   setClean(true)
   nextTick(()=>stage.value?.focus({preventScroll:true}))
 }
 function record(portrait) {
+  if (exporting.value || countdown.value || !frames.value.length) return
   vertical.value=portrait
   speed.value=1
   seek(0)
+  clearPlayback()
+  remaining=frameDuration()
+  recording.value=true
   enterClean()
   countdown.value=3
   clearInterval(clock)
@@ -245,28 +294,45 @@ function record(portrait) {
     }
   },1000)
 }
+let errorTimer
+let disposed=false
+function clearError() {
+  clearTimeout(errorTimer)
+  exportError.value=''
+}
 async function cover() {
   if (!screen.value || countdown.value || exporting.value) return
-  // Freeze the visible subtitle before pausing the typewriter.
-  const frozen = shown.value
-  playing.value=false
+  const id = recordingId.value
+  const portrait = vertical.value
+  const title = '狼人杀 · '+coverTitle.value
+  clearError()
+  // The playback watcher suspends both timers during capture, leaving the
+  // user's play/pause selection intact, including when the PNG fails.
   exporting.value=true
-  exportError.value=''
   try {
     await nextTick()
-    shown.value = frozen
-    await nextTick()
-    await exportCover(screen.value,vertical.value,'狼人杀 · '+coverTitle.value)
+    if (!disposed && id===recordingId.value) await exportCover(screen.value,portrait,title)
   } catch (err) {
-    exportError.value='封面导出失败，请重试。'
+    if (!disposed && id===recordingId.value && !clean.value) {
+      exportError.value='封面导出失败，请重试。'
+      errorTimer=setTimeout(clearError,3500)
+    }
     console.error(err)
   } finally {
-    exporting.value=false
-    shown.value=fullLength.value
+    if (!disposed && id===recordingId.value) {
+      exporting.value=false
+      if (following.value && playing.value) cursor.value=Math.max(0,frames.value.length-1)
+    }
   }
 }
 function playbackKey(event) {
+  if (event.code==='Space' && event.repeat && (clean.value || screen.value?.parentElement?.contains(event.target))) {
+    event.preventDefault()
+    return
+  }
   if (!clean.value || event.altKey || event.ctrlKey || event.metaKey) return
+  if (exporting.value) { event.preventDefault(); return }
+  if (event.target.closest?.('button') && event.code!=='Space' && event.key!=='Escape') return
   if (event.key==='Escape') leaveRecording()
   else if (countdown.value) return
   else if (event.code==='Space') play()
@@ -278,6 +344,8 @@ function playbackKey(event) {
 }
 onMounted(()=>window.addEventListener('keydown',playbackKey))
 onUnmounted(()=>{
+  disposed=true
+  clearError()
   clearInterval(clock)
   window.removeEventListener('keydown',playbackKey)
 })
@@ -296,53 +364,82 @@ function position(i) {
   }
 }
 
-let timer
-let reveal
+let timer, reveal, remaining = 0, startedAt = 0, rate = 1
+const following = ref(false)
 function clearPlayback() {
+  if (timer) remaining = Math.max(0, remaining - (performance.now() - startedAt) * rate)
   clearTimeout(timer)
   clearInterval(reveal)
+  timer = null
 }
 function next() {
   timer = null
   if (!card.value && page.value + 1 < pages.value.length) page.value++
   else if (cursor.value + 1 < frames.value.length) seek(cursor.value + 1, playing.value)
-  else if (!props.live || current.value.type === 'game_end') playing.value = false
+  else if (!props.live || props.finished || current.value.type === 'game_end') playing.value = false
 }
-watch([cursor, page, () => current.value.type, () => chunk.value.text, playing, speed], () => {
-  clearPlayback()
-  shown.value = playing.value && !reduced ? 0 : fullLength.value
-  if (!playing.value || !current.value.type) return
-  if (card.value) {
-    shown.value = fullLength.value
-    if (outro.value) playing.value = false
-    else {
-      if (intro.value) {
-        introSeconds.value = 3
-        reveal = setInterval(() => { introSeconds.value = Math.max(1, introSeconds.value - 1) },1000)
-      }
-      const isClock = current.value.type === 'night_start' || cutTitle.value === '天亮'
-      timer = setTimeout(next, intro.value ? 3000 : isClock ? 1000 : 800)
+function frameDuration() {
+  if (intro.value) return seats.value.length >= 12 ? 6000 : 3000
+  if (current.value.cut) return 800
+  return Math.max(balloting.value ? 950 : 1800, fullLength.value * 130)
+}
+
+// Only a new subtitle resets the typewriter. Playback controls change the
+// remaining clock, so pausing or exporting never replays a line.
+watch([recordingId, cursor, page, () => current.value.type, () => chunk.value.text, playing, speed, exporting],
+  ([id,index,n,type,text], [oldId,oldIndex,oldPage,oldType,oldText]) => {
+    clearPlayback()
+    if (!type) return
+    const changed = id!==oldId || index!==oldIndex || n!==oldPage || type!==oldType || text!==oldText
+    if (changed) {
+      remaining = frameDuration()
+      shown.value = resizedPosition ?? (playing.value && !reduced && !card.value ? 0 : fullLength.value)
+      resizedPosition = null
     }
-    return
-  }
-  if (shown.value < fullLength.value) {
-    reveal = setInterval(() => {
-      shown.value = Math.min(shown.value + 1, fullLength.value)
-      if (shown.value >= fullLength.value) clearInterval(reveal)
-    }, 42 / speed.value)
-  }
-  timer = setTimeout(next, Math.max(balloting.value ? 950 : 1800, fullLength.value * 130) / speed.value)
-}, { immediate: true })
-watch(() => frames.value.length, () => {
-  if (playing.value && !timer && frames.value.length > cursor.value+1 && current.value.type) next()
+    if (!playing.value || exporting.value || countdown.value) return
+    if (outro.value) { playing.value=false; return }
+    startedAt = performance.now()
+    rate = speed.value
+    if (intro.value) {
+      const update = () => { introSeconds.value = Math.max(1,Math.ceil((remaining-(performance.now()-startedAt)*rate)/1000)) }
+      update()
+      reveal = setInterval(update,100)
+    } else if (shown.value < fullLength.value) {
+      reveal = setInterval(() => {
+        shown.value = Math.min(shown.value+1,fullLength.value)
+        if (shown.value >= fullLength.value) clearInterval(reveal)
+      },42 / rate)
+    }
+    timer = setTimeout(next,remaining / rate)
+  }, {immediate:true})
+
+watch(() => frames.value.length, (length,oldLength) => {
+  if (cursor.value >= length) seek(length-1, playing.value)
+  if (!props.live || exporting.value || !playing.value || !oldLength || length<=oldLength) return
+  if (following.value) {
+    cursor.value = length-1
+    page.value = 0
+  } else if (!timer && length > cursor.value+1 && current.value.type) next()
 })
+watch(() => pages.value.length, size => { page.value = Math.min(page.value,size-1) })
 onUnmounted(clearPlayback)
+
 function seek(index, resume = false) {
+  if (exporting.value) return
+  following.value=false
   playing.value = resume
   cursor.value = Math.max(0, Math.min(index, frames.value.length - 1))
   page.value = 0
 }
+function scrub(index) {
+  if (exporting.value) return
+  const liveEdge = props.live && !props.finished && index===frames.value.length-1
+  seek(index,liveEdge)
+  following.value=liveEdge
+}
 function step(direction) {
+  if (exporting.value) return
+  following.value=false
   playing.value = false
   if (direction === 1) next()
   else if (page.value) page.value--
@@ -352,24 +449,26 @@ function step(direction) {
   }
 }
 function play() {
+  if (exporting.value) return
   if (!playing.value && (!props.live || current.value.type === 'game_end') &&
       cursor.value === frames.value.length - 1 && (card.value || page.value === pages.value.length - 1)) seek(0)
   playing.value = !playing.value
+  if (playing.value && following.value) cursor.value=frames.value.length-1
 }
 </script>
 
 <template>
-  <section ref="stage" class="forest" tabindex="-1" :class="{vertical,clean}">
+  <section ref="stage" class="forest" tabindex="-1" :class="{vertical,clean,recording}">
     <header class="tools">
       <b>狼人杀</b>
-      <button @click="vertical=!vertical">{{ vertical ? '横屏预览' : '竖屏预览' }}</button>
-      <button @click="enterClean">净屏</button>
+      <button :disabled="exporting" @click="vertical=!vertical">{{ vertical ? '横屏预览' : '竖屏预览' }}</button>
+      <button :disabled="exporting" @click="enterClean">净屏</button>
       <button :disabled="exporting || !frames.length" @click="cover">{{ exporting ? '正在生成…':'导出封面 PNG' }}</button>
-      <button class="preset" :disabled="!frames.length" @click="record(true)">竖屏录制 9:16</button>
-      <button class="preset" :disabled="!frames.length" @click="record(false)">横屏录制 16:9</button>
+      <button class="preset" :disabled="exporting || !frames.length" @click="record(true)">竖屏录制 9:16</button>
+      <button class="preset" :disabled="exporting || !frames.length" @click="record(false)">横屏录制 16:9</button>
     </header>
     <div v-if="!clean" class="tips">录制从片头开始　·　空格 暂停 / 继续　← → 翻页　P 导出封面　Esc 或双击退出净屏</div>
-    <div v-if="exportError" role="alert" class="notice">{{ exportError }}</div>
+    <div v-if="!clean && exportError" role="alert" class="notice">{{ exportError }}</div>
     <div v-if="!clean && (providerFailure || budgetNotice)" class="notice" role="alert">{{ providerFailure?.message || budgetNotice }}</div>
     <div ref="screen" class="screen" :class="{ night:state.night, printing:exporting }" :style="{'--glow':glow}" @dblclick="leaveRecording">
       <div class="safe">
@@ -416,6 +515,7 @@ function play() {
                 <span v-for="p in seats" :key="p.name" :style="p.style" :class="{gone:state.dead.has(p.name),'pack-role':wolf(p),'power-role':faction(p)==='神'}"
                   :title="label(p)+' · '+zh(p.role)" :aria-label="label(p)+'，'+zh(p.role)+(state.dead.has(p.name)?'，已出局':'，存活')">
                   <i class="sprite bust"><small>{{ p.seat }}</small></i>
+                  <em class="model-tag">{{ p.label }}</em>
                   <strong>{{ zh(p.role) }}</strong>
                 </span>
               </div>
@@ -431,18 +531,19 @@ function play() {
             <div class="room" :class="{packed:seats.length>9}">
               <div class="backdrop" aria-hidden="true"></div>
               <div v-for="(p,i) in seats" :key="p.name" class="actor" :style="position(i)"
-                :class="{talking:active===p, fallen:state.dead.has(p.name), dim:state.tied.length && !state.tied.includes(p.name), tied:state.tied.includes(p.name)}"
+                :class="{talking:acting(p), fallen:state.dead.has(p.name), dim:state.tied.length && !state.tied.includes(p.name), tied:state.tied.includes(p.name)}"
                 :title="[p.name,zh(p.role),p.model].join(' · ')">
                 <div class="sprite"></div>
                 <b>{{ label(p) }}</b>
                 <span v-if="counts.has(p.name)" class="chips">{{ counts.get(p.name) }} 票</span>
               </div>
-              <div v-if="balloting" class="tally">
+              <div v-if="balloting" class="tally" :style="hero?.style">
+                <MonologueBubble :note="note" />
                 <strong>{{ phase }}</strong>
                 <span v-for="name in candidates.slice(0,4)" :key="name">{{ seatNo(name) }} 号　{{ counts.get(name) || 0 }} 票</span>
               </div>
               <div v-else-if="hero" class="focus" :key="hero.name" :style="hero.style">
-                <div v-if="note" :key="cursor" class="bubble"><b>独白　</b>{{ note }}</div>
+                <MonologueBubble :key="cursor" :note="note" />
                 <div class="portrait" :class="mood">
                   <div class="sprite bust"></div>
                   <strong>{{ label(hero) }}</strong>
@@ -463,14 +564,18 @@ function play() {
       </div>
       <div v-if="exporting && !intro && !outro" class="cover-title">{{ coverTitle }}</div>
     </div>
-    <footer>
+    <footer :inert="exporting">
       <button @click="step(-1)" :disabled="!cursor && !page">上一条</button>
       <button class="play" @click="play">{{ playing ? '暂停播放' : '播放' }}</button>
       <button @click="step(1)" :disabled="cursor+1 >= frames.length && page+1 >= pages.length">下一条</button>
-      <input aria-label="观战进度" type="range" :max="Math.max(0,frames.length-1)" :value="cursor" @input="seek(+$event.target.value)" />
+      <input aria-label="观战进度" :disabled="exporting" type="range" :max="Math.max(0,frames.length-1)" :value="cursor" @input="scrub(+$event.target.value)" />
       <span>{{ frames.length ? cursor+1 : 0 }} / {{ frames.length }}</span>
       <select v-model.number="speed" aria-label="播放速度"><option v-for="n in [0.5,1,1.5,2,4]" :value="n">{{ n }} 倍</option></select>
     </footer>
+    <div v-if="clean" class="touch-controls" aria-label="录制控制">
+      <button v-if="!countdown" :disabled="exporting" @click.stop="play">{{ playing ? '暂停' : '继续' }}</button>
+      <button :disabled="exporting" @click.stop="leaveRecording">退出</button>
+    </div>
   </section>
 </template>
 
@@ -514,6 +619,7 @@ footer input {flex:1;min-width:95px;accent-color:var(--mint)}
 .safe {position:absolute; inset:6% 3% 5%;display:flex;flex-direction:column;min-height:0}
 /* Keep the same center and crop in preview, recording and exported frames. */
 .vertical .safe {inset:12% 6%}
+.vertical.recording .safe,.vertical .screen.printing .safe {inset:11% 18% 25% 4%}
 .sprite {background:url('../assets/actors.png') var(--x) var(--y)/400% 400% no-repeat;image-rendering:pixelated;aspect-ratio:1}
 .sprite.bust {background-image:url('../assets/busts.png')}
 .hud {flex:none;background:#06161bf7;border:1px solid #26585b;box-shadow:0 .35cqw #010607;margin-bottom:1cqw;font-size:1.22cqw}
@@ -521,7 +627,7 @@ footer input {flex:1;min-width:95px;accent-color:var(--mint)}
 .tracker,.intel {justify-content:space-between;gap:1cqw;padding:.37cqw 1.3cqw;white-space:nowrap}
 .tracker>b {color:var(--mint);letter-spacing:.09em;font-size:1.5cqw}
 .survivors {gap:.65cqw}
-.survivors span {position:relative;width:3.85cqw;background:#15262e;border-bottom:.19cqw solid var(--model)}
+.survivors span {position:relative;width:4.45cqw;background:#15262e;border-bottom:.19cqw solid var(--model)}
 .survivors i {display:block;width:100%;position:relative;font-style:normal}
 .survivors strong {display:block;letter-spacing:0;line-height:1.45;font-size:1.06cqw;text-align:center;white-space:nowrap;color:#a4e7ff;background:#08191f}
 .survivors .pack-role strong {color:#ff909a}
@@ -575,12 +681,10 @@ footer input {flex:1;min-width:95px;accent-color:var(--mint)}
 .portrait.tense .sprite {background-image:url('../assets/panic.png')}
 .bubble + .portrait strong {font-size:1.96cqw;letter-spacing:-.04em;text-align:center}
 .portrait strong {display:block;background:var(--model);color:#021217;font-size:2.5cqw;line-height:1.5;padding:.2cqw;white-space:nowrap}
-.bubble {white-space:normal;width:100%;position:relative;z-index:1;padding:.9cqw 1.4cqw 1.3cqw;background:#fff6de;color:#111b25;font-size:2.22cqw;line-height:1.31;text-align:left;font-weight:700;border:.45cqw solid #09101b;box-shadow:0 0 0 .25cqw var(--model);overflow-wrap:anywhere;animation:pop .15s steps(4)}
-.bubble b {display:inline;color:#604978;font-size:1.85cqw;letter-spacing:.08em;margin-bottom:.35cqw}
-.bubble:after {content:'';position:absolute;bottom:-1.6cqw;left:45%;border:1.9cqw solid transparent;border-top:2.2cqw solid #fff6de;border-bottom:0}
+
 .seal,.tally {text-shadow:0 .3cqw #011;font-weight:800;color:#bcfff3;font-size:4.1cqw}
 .tally {display:grid;font-size:3.1cqw;gap:.8cqw}
-.tally span{color:#fff}
+.tally > span{color:#fff}
 article {--model:#7aeacc;background:linear-gradient(145deg,#10272cfa,#040d16fa 85%);border:1px solid #30505a;position:relative;min-width:0;padding:3cqw 2.3cqw 1cqw;box-shadow:inset 0 .28cqw var(--model);animation:enter .18s steps(4)}
 .phase,h3 {color:var(--model);font-size:1.28cqw;letter-spacing:.09em}
 .phase i {display:inline-block;width:.58em;height:.58em;margin-right:.7em;background:var(--model);box-shadow:0 0 .7em var(--model)}
@@ -604,16 +708,17 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .vertical .groups {gap:.65cqw;font-size:2.2cqw}
 .vertical .groups b,.vertical .tracker>b {font-size:2.65cqw}
 .vertical .checks {gap:.7cqw;max-width:43%;white-space:normal}
-.vertical .scene {grid-template-columns:100%;grid-template-rows:76cqw minmax(0,1fr);gap:1.6cqw}
-.vertical article {padding:2.1cqw 3.4cqw}
+.vertical .scene {grid-template-columns:minmax(0,1fr);grid-template-rows:68cqw minmax(0,1fr);gap:1.5cqw}
+.vertical.recording .scene {grid-template-rows:62cqw minmax(0,1fr)}
+.vertical article {padding:2.1cqw 3.4cqw;animation-name:fadeIn}
 .vertical article h2 {font-size:4.5cqw;margin:.85cqw 0 1.6cqw}
 .vertical .phase,.vertical article h2 small,.vertical h3 {font-size:2.45cqw}
 .vertical .caption {padding-top:1.35cqw}
- .vertical .caption p {font-size:3.8cqw;line-height:1.4}
+
 .vertical .phase {display:none}
 .vertical article h2 {margin:.65cqw 0 1cqw}
 .vertical .caption h3 {margin-bottom:.4cqw}
-.vertical .room .bubble {font-size:2.3cqw}
+.vertical .room {--note-size:2.3cqw}
 .vertical .room .actor b {padding-inline:.25cqw}
 .card,.cut,.countdown {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0;position:relative}
 .card {gap:1.45cqw}
@@ -681,10 +786,11 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .vertical .cut h1,.vertical .countdown b {font-size:21cqw}
 .vertical .cut small,.vertical .cut strong {font-size:4.5cqw}
 .cover-title {position:absolute;left:5%;top:1%;color:#fff6c8;font-size:2.05cqw;line-height:1.2;letter-spacing:.08em;font-weight:1000;text-shadow:0 2px #041423}
-.vertical .cover-title {top:4%;left:6%;right:6%;text-align:center;font-size:4.5cqw}
+.vertical .cover-title {top:11.5%;left:4%;right:18%;text-align:center;font-size:3.4cqw;line-height:1.2;white-space:nowrap;background:#04141fee;padding:.45cqw;z-index:90}
 .printing * {animation:none!important;transition:none!important}
 @keyframes float {to{transform:translateY(-.75cqw)}}
 @keyframes pop {from{opacity:.4;transform:scale(.91)}}
+@keyframes fadeIn {from{opacity:.5}}
 @keyframes enter {from{opacity:.5;transform:translateX(.65cqw)}}
 @keyframes flash {from{opacity:.3}}
 @keyframes slam {from{transform:scale(1.45)}}
@@ -699,4 +805,34 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 }
 .checks:has(b:nth-of-type(7)){font-size:.9cqw;column-gap:.35cqw}
 .vertical .checks:has(b:nth-of-type(7)){font-size:1.94cqw}
+.survivors .model-tag {display:block;white-space:nowrap;font:800 .78cqw/1.5 monospace;letter-spacing:-.04em;text-align:center;color:var(--model);background:#061319}
+.survivors .gone .model-tag {color:#adc0c4}
+.vertical .survivors .model-tag {font-size:1.37cqw}
+.vertical .survivors:has(span:nth-child(11)) .model-tag {font-size:1.12cqw}
+.vertical.recording .survivors span,.vertical .printing .survivors span {max-width:7cqw}
+.vertical :is(.tracker,.intel) {padding-block:.55cqw}
+.vertical .caption p {font-size:3.5cqw;line-height:1.34}
+.vertical .screen.printing:has(.cover-title) .safe {top:15%}
+.vertical .screen.printing .scene {grid-template-rows:59cqw minmax(0,1fr)}
+.vertical.recording .card,.vertical .printing .card {gap:2cqw}
+.vertical.recording .card:not(.outro),.vertical .printing .card:not(.outro){display:flex}
+.vertical :is(.recording,.printing) .card:not(.outro) .marquee {align-self:center}
+.vertical.recording .card:not(.outro) .marquee,.vertical.recording .form-key,
+.vertical .printing .form-key {align-self:center}
+.vertical .card:has(.member:nth-child(10)) .member strong {font-size:2.18cqw;letter-spacing:-.025em}
+.vertical.recording .marquee h1,.vertical .printing .marquee h1{font-size:7.25cqw;margin:1cqw 0}
+.vertical .intel .checks {overflow-wrap:anywhere}
+.vertical.recording article,.vertical .printing article {padding:1.6cqw 2.6cqw}
+.vertical.recording article h2,.vertical .printing article h2 {font-size:4cqw}
+.vertical .caption p {word-break:break-all}
+.vertical .tracker .survivors .model-tag {text-overflow:ellipsis;overflow:hidden}
+.vertical.recording .member .sprite,.vertical .printing .member .sprite {height:14cqw}
+.vertical.recording .outro .sprite,.vertical .printing .outro .sprite {height:11cqw}
+.tally:has(.bubble) {top:50%;font-size:2.45cqw;gap:.25cqw}
+.tally .bubble {margin-bottom:1.8cqw;text-shadow:none}
+.touch-controls {display:none}
+@media (any-pointer:coarse) {
+  .touch-controls {display:flex;gap:10px;position:absolute;bottom:3%;z-index:1000}
+  .touch-controls button {background:#05171dee;border:1px solid var(--mint);color:var(--mint);font-size:15px;min-width:64px;min-height:44px}
+}
 </style>

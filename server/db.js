@@ -297,7 +297,7 @@ function writeGame(db, game) {
     fascist: game.fascistPolicies,
     status: game.errorStatus ? 'error' : (game.phase === 'done' ? 'finished' : 'running'),
     createdAt: game.createdAt,
-    finishedAt: game.phase === 'done' ? new Date().toISOString() : null,
+    finishedAt: game.phase === 'done' ? (game.finishedAt ??= new Date().toISOString()) : null,
   });
 
   // Save SSE events (preferred) or fallback to game.log

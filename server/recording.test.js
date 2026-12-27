@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { getRecordingForm } from './elo.js'
 import { app } from './index.js'
 import { getDb, getGame, getGameLogs } from './db.js'
 import { getGameControl } from '../core/game-runner.js'
@@ -38,6 +39,32 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   const following=await (await api('/film8/form')).json()
   assert.equal(following.A.rating,later.A.rating+later.A.delta)
   assert.deepEqual(following.A.form,[true,true,true,true,false])
+
+  // Both matches open at 1500. The later starter settles first.
+  const parallel=[{model:'X',party:'villager'},{model:'Y',party:'werewolf'}]
+  const insert = db.prepare("INSERT INTO games (id,model,game_type,players,player_count,status,winner,created_at,finished_at) VALUES (?,'X','werewolf',?,2,?,?,?,?)")
+  function addFilm(id,start,finish,winner) {
+    insert.run(id,JSON.stringify(parallel),finish?'finished':'running',winner,start,finish)
+  }
+  const formFor = async id => (await (await api('/'+id+'/form')).json()).X
+  const stamp = n=>'2026-03-01T00:0'+n+':00.000Z'
+  addFilm('slow',stamp(1),stamp(5),'werewolf')
+  addFilm('fast',stamp(2),stamp(3),'villager')
+  addFilm('open',stamp(2),null,null)
+  const frozen=await formFor('open')
+  assert.deepEqual(frozen,{rating:1500,delta:0,form:[]})
+  assert.deepEqual(await formFor('fast'),{rating:1500,delta:16,form:[]})
+  const slow=await formFor('slow')
+  assert.deepEqual(slow,{rating:1500,delta:-17,form:[]})
+  addFilm('later',stamp(4),stamp(6),'villager')
+  assert.deepEqual(await formFor('open'),frozen)
+  assert.deepEqual(await formFor('slow'),slow)
+  assert.deepEqual((await formFor('later')).form,[true])
+  // Same result held only in memory, with a running checkpoint in SQLite.
+  const shadow=getRecordingForm('open',parallel,{created_at:stamp(2),finished_at:stamp(5),status:'finished',winner:'werewolf'})
+  assert.equal(shadow.X.rating,1500)
+  assert(shadow.X.delta<0 && shadow.Y.delta>0)
+  assert.deepEqual(await formFor('open'),frozen)
 
   let pending, calls=0, broken=false
   t.mock.method(globalThis,'fetch',async (url,opts)=>{

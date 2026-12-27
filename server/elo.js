@@ -41,11 +41,23 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
   filterModels(conditions, params, excludeModels);
   const where = 'WHERE ' + conditions.join(' AND ');
 
+  // Older imports can lack a completion time. Use their creation date only
+  // for those rows, and rowid to order simultaneous completions consistently.
   const games = db.prepare(`
-    SELECT id, players, winner, game_type, created_at
+    SELECT id, players, winner, game_type, created_at, finished_at, rowid AS seq
     FROM games ${where}
-    ORDER BY created_at ASC, rowid ASC
+    ORDER BY julianday(COALESCE(finished_at,created_at)), rowid
   `).all(...params);
+  if (snapshot) {
+    // A failed final save can leave just a 'running' checkpoint on disk.
+    if (!games.some(g => g.id === snapshot.id) && snapshot.result) {
+      games.push(snapshot.result);
+      games.sort((a,b) => completed(a)-completed(b) || a.seq-b.seq);
+    }
+  }
+  function completed(row) {
+    return Date.parse(row.finished_at || row.created_at);
+  }
 
   // Rating accumulators: model -> { rating, games, wins }
   const ratings = {
@@ -59,7 +71,9 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
     return bucket[model];
   }
 
+  let captured = false;
   function capture() {
+    captured = true;
     for (const model of snapshot.models) {
       const rating = ratings.overall[model]?.rating ?? BASE;
       snapshot.entries[model] = { rating:Math.round(rating), form:snapshot.recent.get(model) || [], delta:0 };
@@ -67,8 +81,13 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
   }
 
   for (const game of games) {
+    if (snapshot && !captured && (game.id === snapshot.id || completed(game) >= snapshot.start)) capture();
     if (snapshot?.id === game.id) {
-      capture();
+      // Delta is this match's contribution at settlement, not the net change
+      // since its opening (other recordings can finish in the meantime).
+      for (const [model, entry] of Object.entries(snapshot.entries)) {
+        entry.beforeFinish = Math.round(ratings.overall[model]?.rating ?? BASE);
+      }
       if (!game.winner || game.winner === 'draw') break;
     }
     if (!game.winner || game.winner === 'draw') continue;
@@ -94,7 +113,7 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
     const avgEvil = [...evilModels].reduce((s, m) => s + ensure(ratings.evil, m).rating, 0) / evilModels.size;
 
     // Use the same single result per model as the overall leaderboard.
-    if (snapshot && game.id !== snapshot.id) {
+    if (snapshot && !captured) {
       for (const model of new Set([...goodModels,...evilModels])) {
         if (!snapshot.models.has(model)) continue;
         const won = goodModels.has(model) === goodWon;
@@ -137,18 +156,25 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
     }
     if (snapshot?.id === game.id) {
       for (const [model, entry] of Object.entries(snapshot.entries)) {
-        entry.delta = Math.round(ratings.overall[model]?.rating ?? BASE) - entry.rating;
+        entry.delta = Math.round(ratings.overall[model]?.rating ?? BASE) - entry.beforeFinish;
       }
       break;
     }
   }
-  if (snapshot && !Object.keys(snapshot.entries).length) capture();
+  if (snapshot && !captured) capture();
   return ratings;
 }
 
-export function getRecordingForm(id, players) {
-  const snapshot = {id, models:new Set(players.map(p=>p.model)), recent:new Map(), entries:Object.create(null)};
+export function getRecordingForm(id, players, game = getDb().prepare('SELECT * FROM games WHERE id = ?').get(id)) {
+  if (!game?.created_at) return {};
+  const result = game.status === 'finished' && game.finished_at ? {
+    id, created_at:game.created_at, finished_at:game.finished_at, winner:game.winner,
+    players:JSON.stringify(players), seq:Number.MAX_SAFE_INTEGER,
+  } : null;
+  const snapshot = {id, start:Date.parse(game.created_at), result,
+    models:new Set(players.map(p=>p.model)), recent:new Map(), entries:Object.create(null)};
   computeElo('werewolf', {snapshot});
+  for (const entry of Object.values(snapshot.entries)) delete entry.beforeFinish;
   return snapshot.entries;
 }
 
@@ -208,7 +234,7 @@ export function getEloRankings({ savedOnly = false, excludeModels = [] } = {}) {
  */
 export function getEloHistory(model) {
   const db = getDb();
-  const games = db.prepare("SELECT id, players, winner, game_type, created_at FROM games WHERE status = 'finished' ORDER BY created_at ASC").all();
+  const games = db.prepare("SELECT id, players, winner, game_type, created_at FROM games WHERE status = 'finished' ORDER BY julianday(COALESCE(finished_at,created_at)), rowid").all();
 
   const history = [];
   let rating = BASE;

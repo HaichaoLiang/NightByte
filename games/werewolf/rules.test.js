@@ -1,4 +1,4 @@
-import { buildFrames, castMember, situation, awards, subtitles } from '../../client/src/utils/wolfRecording.js'
+import { buildFrames, castMember, assignCast, situation, awards, subtitles } from '../../client/src/utils/wolfRecording.js'
 import { monologue } from './monologue.js'
 import { pauseGame, resumeGame } from '../../core/game-runner.js'
 import { outputLimit } from './prompts.js'
@@ -165,10 +165,12 @@ test('狼王可在其他人发言后自爆，不能开枪或留遗言',async () 
     if(t.kind==='discussion') return {action:'speak',message:'我先听听。'}
     return {action:'pass'}
   },'king')
+  g.enableThoughts=true
   g.electMayor=false
   await step(g)
   await step(g)
   assert.equal(g.log.filter(e=>e.type==='discussion').length,2)
+  assert.ok(buildFrames(g.log).find(e=>e.type==='explosion' && !e.cut)?.privateNote)
   assert(!g.players[0].alive)
   assert(!g.log.some(e=>['hunter_shot','last_words','vote'].includes(e.type)))
 })
@@ -1356,7 +1358,7 @@ test('观战：九个模型换座后人物和颜色稳定，关键词标记可�
   assert.equal(parts.map(t=>t.word).join(''),message)
 })
 
-test('观战：奖项按发言字数、警长票权、阵营和实际开枪计算，剪辑帧不重复计分',()=>{
+test('观战：奖项按发言字数、实际票数、阵营和实际开枪计算，剪辑帧不重复计分',()=>{
   const players=[{name:'A',role:'hunter'},{name:'B',role:'werewolf'},{name:'C',role:'villager'}]
   const events=[
     {type:'discussion',player:'C',message:'我先听。'},
@@ -1365,7 +1367,48 @@ test('观战：奖项按发言字数、警长票权、阵营和实际开枪计�
     {type:'hunter_shot',player:'A',target:'B'},
   ]
   const list=awards(buildFrames(events),players,'villager')
-  assert.deepEqual(list.map(([,p])=>p.name),['A','C','C','B'])
+  assert.deepEqual(list.map(([,p])=>p.name),['A','C','C','A'])
   assert.equal(list[0][1].score,3)
-  assert.equal(list[3][1].heat,1.5)
+  assert.equal(list[3][1].heat,1)
+})
+
+test('回放按公布时间更新死讯、警选和失效独白',()=>{
+  const frames=buildFrames([
+    {type:'thought',player:'A',kind:'wolf',thought:'等他发完言再动手。'},
+    {type:'explosion_expired',player:'A'},
+    {type:'explosion',player:'A'},
+    {type:'dawn',deaths:[{name:'B'}]},
+  ])
+  assert.equal(frames.find(e=>e.type==='explosion' && !e.cut).privateNote,'')
+  assert.ok(!situation(frames.slice(0,-1)).dead.has('B'))
+  assert.ok(situation(frames).dead.has('B'))
+  const pk={type:'runoff',tied:['A','B']}
+  assert.deepEqual(situation([pk,{type:'mayor_elected',player:'A'}]).tied,[])
+  assert.deepEqual(situation([pk,{type:'narrator',message:'无人当选，警徽流失。'}]).tied,[])
+})
+
+test('自刀被救不加分，密谈和投票理由计字，自投不计热度',()=>{
+  const seats=[{name:'A',role:'witch'},{name:'B',role:'werewolf'},{name:'C',role:'villager'}]
+  const [best,,loud,heat]=awards([
+    {type:'witch_decision',witch:'A',wolfTarget:'B',saved:true},
+    {type:'vote',player:'C',target:'B',weight:1.5},
+    {type:'vote',player:'B',target:'B'},
+    {type:'discussion',player:'A',message:'发言。'},
+    {type:'wolf_chat',player:'B',message:'密谈'},
+    {type:'vote_reason',player:'B',message:'理由'},
+  ],seats,'villager')
+  assert.equal(best[1].name,'C')
+  assert.equal(loud[2],'4 字')
+  assert.equal(heat[2],'1 票')
+})
+
+test('同品牌版本可区分，自定义模型按完整前缀识别并独立分配造型',()=>{
+  const models=['claude-sonnet-4','claude-opus-4','google/gemma','prefixxai',...Array.from({length:8},(_,i)=>'custom-'+i)]
+  const [sonnet,opus,...rest]=assignCast(models.map(model=>({name:model,model})))
+  assert.equal(sonnet.label,'SONNET')
+  assert.equal(opus.label,'OPUS')
+  assert.notEqual(rest[0].label,'GEMINI')
+  assert.notEqual(rest[1].label,'GROK')
+  assert.equal(new Set(rest.map(p=>p.color)).size,rest.length)
+  assert.equal(new Set(rest.map(p=>p.style['--x']+','+p.style['--y'])).size,rest.length)
 })
