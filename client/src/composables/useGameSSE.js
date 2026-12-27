@@ -3,6 +3,7 @@ import { ref, onUnmounted } from 'vue'
 export function useGameSSE() {
   const events = ref([])
   const state = ref({
+    saveError: '',
     status: 'idle', // idle | connecting | running | paused | finished | error
     round: 0,
     liberalPolicies: 0,
@@ -114,6 +115,7 @@ export function useGameSSE() {
   function connectToStream(gameId) {
     disconnect()
     state.value.gameId = gameId
+    state.value.saveError = ''
     state.value.status = 'running'
     aborted = false
 
@@ -140,6 +142,7 @@ export function useGameSSE() {
     eventSource.addEventListener('done', (e) => {
       try {
         const data = JSON.parse(e.data)
+        state.value.saveError = data.saveError || ''
         state.value.status = 'finished'
         state.value.gameId = data.id
         state.value.winner = data.winner
@@ -165,19 +168,24 @@ export function useGameSSE() {
     })
   }
 
-  async function pause() {
-    const id = state.value.gameId
-    if (!id) return
-    await fetch(`/api/games/${id}/pause`, { method: 'POST' })
-    state.value.status = 'paused'
+  async function setPaused(paused) {
+    const { gameId, status } = state.value
+    if (!gameId || status !== (paused ? 'running' : 'paused')) return
+    const next = paused ? 'paused' : 'running'
+    state.value.status = next
+    try {
+      const response = await fetch('/api/games/' + gameId + (paused ? '/pause' : '/resume'), { method:'POST' })
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+    } catch (err) {
+      if (state.value.gameId === gameId && state.value.status === next) {
+        state.value.status = status
+        state.value.errorMessage = (paused ? '暂停失败：' : '继续失败：') + err.message
+      }
+    }
   }
 
-  async function resume() {
-    const id = state.value.gameId
-    if (!id) return
-    await fetch(`/api/games/${id}/resume`, { method: 'POST' })
-    state.value.status = 'running'
-  }
+  const pause = () => setPaused(true)
+  const resume = () => setPaused(false)
 
   async function stop() {
     const id = state.value.gameId

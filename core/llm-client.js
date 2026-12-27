@@ -331,6 +331,7 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
       const data = JSON.parse(err);
       error.usage = data?.usage;
       error.code = data?.error?.code ?? data?.error?.type ?? data?.code;
+      error.providerMessage = data?.error?.message ?? data?.message;
     } catch { /* HTML error page */ }
     throw error;
   }
@@ -371,13 +372,18 @@ function backoff(err) {
 }
 
 function fatalStatus(error) {
-  const code = Number(error.status ?? error.statusCode ?? error.response?.status ??
-    error.error?.code ?? error.message?.match(/\b(401|403|404)\b/)?.[1]);
+  // SDKs may wrap the original gateway payload several levels deep.
+  const details = [error, error.error, error.error?.error, error.response?.data,
+    error.response?.data?.error, error.cause, error.cause?.error].filter(Boolean);
+  const description = details.flatMap(d => [d.code,d.type,d.message,d.providerMessage,
+    typeof d === 'string' ? d : '']).join(' ');
+  const code = details.flatMap(d => [d.status,d.statusCode,d.response?.status,d.code])
+    .map(Number).find(n => n >= 400 && n <= 599) ||
+    Number(description.match(/\b(400|401|403|404|422|429)\b/)?.[1]);
   if (code === 403 && (error.transient || /concurren|rate[_ -]?limit|content[_ -]?filter|safety|并发|审核|限流/i.test(error.message))) return 0;
   if ([401,403,404].includes(code)) return code;
-  if ([400,422].includes(code) && /model[_ -]?not[_ -]?found|InvalidEndpointOrModel/i.test(
-    [error.code,error.error?.code,error.error?.type,error.message].join(' ')
-  )) return code;
+  const missingModel = /model(?:[\s:=]+["'`]?[\w./:-]+["'`]?)?[_\s-]*(?:not[_\s-]*found|does[_\s-]*not[_\s-]*exist)|(?:no[_\s-]*such|unknown|invalid)[_\s-]+model\b|InvalidEndpointOrModel/i;
+  if ((!code || code === 400 || code === 422) && missingModel.test(description)) return code || 404;
   if (code >= 400 && code <= 599) return 0;
   if (/model_not_found|not_found_error|InvalidEndpointOrModel/i.test(error.message)) return 404;
   if (error instanceof FatalLLMError || isFatalError(error)) return 401;
@@ -500,7 +506,14 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
       } else if (!deadline.aborted && ![400,401,404,422].includes(status)) {
         const ms = backoff(err);
         if (ms > 90000) throw new Error('服务商要求等待超过90秒，本次跳过。');
-        await delay(ms, undefined, {signal:external});
+        const waitSignal = pause ? AbortSignal.any([external,pause].filter(Boolean)) : external;
+        try {
+          await delay(ms, undefined, {signal:waitSignal});
+        } catch (abort) {
+          external?.throwIfAborted();
+          if (!pause?.aborted) throw abort;
+          // Resume at the pending retry, without charging another attempt.
+        }
       }
     }
   }

@@ -83,11 +83,7 @@ export function getCurrentPhase(game) {
   return { name, execute: (g, context) => new Referee(g, context)[name]() }
 }
 
-const actionNames = {
-  pass:'跳过', run:'上警', stay:'继续竞选', withdraw:'退水', left:'警左', right:'警右',
-  kill:'袭击', save:'使用解药', poison:'使用毒药', inspect:'查验', guard:'守护', shoot:'开枪',
-  give:'移交警徽', destroy:'撕毁警徽', vote:'投票', speak:'发言', explode:'自爆', cancel:'取消计划', keep:'保留计划',
-}
+const isBallot = kind => kind === 'vote' || kind === 'mayor_vote'
 const textOf = value => typeof value === 'string' ? value.trim() : ''
 const everyone = g => engine.getAliveIndices(g)
 const wolves = g => everyone(g).filter(i => engine.isWolf(g.players[i].role))
@@ -123,7 +119,10 @@ class Referee {
     const event = { type, round:this.g.round, ...data }
     this.g.log.push(event)
     this.onEvent(event)
-    if (publicText) this.g.history.push('第' + this.g.round + '轮：' + publicText)
+    if (publicText) this.publish(publicText)
+  }
+  publish(text) {
+    this.g.history.push('第' + this.g.round + '轮：' + text)
   }
   announce(message) { this.emit('narrator', {message}, message) }
 
@@ -154,15 +153,12 @@ class Referee {
     }
     await this.checkPause()
     const action = textOf(reply.action).toLowerCase()
-    if (g.enableThoughts && action && !reply.modelFailed) {
-      const thought = textOf(reply.thought)
-      const reason = !speechLimits.has(kind) && textOf(reply.message)
-      const choice = kind === 'mayor_candidacy' && action === 'pass'
-        ? '选择不上警' : '本次选择：' + (actionNames[action] || action)
-      const note = thought || (reason ? '行动理由：' + reason : choice)
+    const thought = g.enableThoughts && !reply.modelFailed ? clip(textOf(reply.thought),thoughtLimit) : ''
+    // A missing note must not reveal the decision before its public event.
+    // Ballot notes are held privately until every target has been revealed.
+    if (g.enableThoughts && action && !reply.modelFailed && !isBallot(kind)) {
       this.emit('thought', {
-        player:actor.name, thought:clip(note,thoughtLimit),
-        source:thought ? 'thought' : reason ? 'reason' : 'action',
+        player:actor.name, thought:thought || '正在做决定。', source:thought ? 'thought' : 'neutral',
       })
     }
     if (reply.muted) {
@@ -194,7 +190,7 @@ class Referee {
     return {
       action: canExplode && action === 'explode' ? action : actions.includes(action) ? action : 'pass',
       target: targets.includes(target) ? target : null,
-      message, stance:textOf(reply.stance),
+      message, thought, stance:textOf(reply.stance),
     }
   }
 
@@ -359,13 +355,23 @@ class Referee {
         return null
       }
       const target = a.action === 'vote' ? a.target : null
-      votes.push({voter, target, message:voteMessage(target, a.message)})
+      votes.push({voter, target, message:voteMessage(target, a.message), thought:a.thought})
     }
-    for (const { voter, target, message } of votes) {
+    for (const { voter, target } of votes) {
       const label = this.name(target) || '弃票'
       const player = this.name(voter)
-      if (election) this.emit('mayor_vote',{voter:player, pick:label, message},player+' 选警长：'+message)
-      else this.emit('vote',{player, target:label, weight:voter === g.mayor ? 1.5 : 1, message},player+' 放逐投票：'+message)
+      const message = voteMessage(target, '')
+      if (election) this.emit('mayor_vote',{voter:player, pick:label, message})
+      else this.emit('vote',{player, target:label, weight:voter === g.mayor ? 1.5 : 1, message})
+    }
+    for (const { voter, target, message, thought } of votes) {
+      const player = this.name(voter)
+      const line = player + (election ? ' 选警长：' : ' 放逐投票：') + message
+      if (thought || message !== voteMessage(target,'')) {
+        this.emit('vote_reason',{player, election, message, privateNote:thought},line)
+      } else {
+        this.publish(line)
+      }
     }
     return engine.leaders(votes,election?null:g.mayor)
   }

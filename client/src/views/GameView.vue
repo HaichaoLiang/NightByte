@@ -1,5 +1,9 @@
 <template>
   <div class="game-view">
+    <div v-if="saveWarning" role="alert" class="error">
+      {{ saveWarning }}
+      <button class="btn-warning" :disabled="saving" @click="retrySave">{{ saving ? '保存中…' : '重试保存' }}</button>
+    </div>
     <div v-if="loading" class="loading">正在加载对局…</div>
     <div v-else-if="error" class="error">{{ error }}</div>
 
@@ -103,6 +107,26 @@ const error = ref(null)
 const isLive = ref(false)
 
 const { events: liveEvents, state: sseState, connectToStream, disconnect, pause, resume, stop } = useGameSSE()
+
+const saving = ref(false)
+const saveWarning = computed(() => isLive.value ? sseState.value.saveError : game.value?.saveError)
+
+async function retrySave() {
+  saving.value = true
+  try {
+    const res = await fetch('/api/games/' + props.id + '/retry-save', {method:'POST'})
+    if (res.ok) {
+      sseState.value.saveError = ''
+      if (game.value) game.value.saveError = ''
+    } else {
+      window.alert((await res.json()).error)
+    }
+  } catch {
+    window.alert('保存失败，请检查本机服务。')
+  } finally {
+    saving.value = false
+  }
+}
 
 // Session inspector
 const selectedPlayer = ref(-1)

@@ -182,6 +182,9 @@ const content = computed(() => {
     case 'mayor_candidacy':
       return `<span class="live-label">${e.runs ? '参选' : '弃选'}</span> ${pname(e.player)}: ${strip(e.reason)}`
 
+    case 'vote_reason':
+      return `<span class="live-label">投票理由</span> ${pname(e.player)}: ${esc(e.message)}`
+
     case 'mayor_vote':
       if (e.message) return `<span class="live-label">警长投票</span> ${pname(e.voter)}: ${esc(e.message)}`
       return `<span class="live-label">警长投票</span> ${pname(e.voter)} 投给 ${pname(e.pick)}`

@@ -42,6 +42,73 @@ app.use(express.json());
 // Active game streams: gameId -> { emitter, events[], game }
 const activeGames = new Map();
 
+function checkpoint(game) {
+  try {
+    db.saveGame(game);
+    return true;
+  } catch (err) {
+    console.error('[recording] 对局写入失败', game.id, err.message);
+    return false;
+  }
+}
+
+function completionData(game) {
+  const tokens = game.tokenUsage || {};
+  return {
+    id: game.id,
+    status: game.errorStatus ? 'error' : 'finished',
+    gameType: game.gameType,
+    winner: game.winner,
+    winReason: game.winReason,
+    rounds: game.round,
+    players: game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
+    tokensInput: tokens.input,
+    tokensOutput: tokens.output,
+    tokensCacheRead: tokens.cacheRead || 0,
+    tokensCacheWrite: tokens.cacheWrite || 0,
+    tokensTotalSent: tokens.totalSent || 0,
+    apiCalls: tokens.calls,
+    providerError: game.providerError,
+  };
+}
+
+function finishRecording(entry, game, interval, error) {
+  clearInterval(interval);
+  if (!game) {
+    console.error('[recording] 对局初始化失败', error?.message);
+    return;
+  }
+  if (error) {
+    console.error('[recording] 对局异常', game.id, error.message);
+    game.errorStatus = true;
+  }
+  const done = completionData(game);
+  if (!checkpoint(game)) {
+    done.saveError = '对局写入数据库失败。回放和会话暂存在内存中，请在重启服务前重试保存。';
+  }
+  entry.finished = true;
+  entry.doneData = done;
+  entry.emitter.emit('done', done);
+  if (done.saveError) return;
+  if (entry.stopped) activeGames.delete(game.id);
+  else setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
+}
+
+function unsavedRecording(id) {
+  const entry = activeGames.get(id);
+  if (!entry?.doneData?.saveError) return null;
+  const { gameRef:game, doneData:done } = entry;
+  return {
+    id, game_type:game.gameType, model:game.model, player_count:game.players.length,
+    created_at:game.createdAt, rounds:game.round, players:done.players, winner:game.winner,
+    win_reason:game.winReason, status:done.status, saveError:done.saveError,
+    tokens_input:done.tokensInput, tokens_output:done.tokensOutput, api_calls:done.apiCalls,
+    tokens_cache_read:done.tokensCacheRead, tokens_cache_write:done.tokensCacheWrite,
+    tokens_total_sent:done.tokensTotalSent,
+  };
+}
+
+
 // --- API Routes ---
 
 api.get('/gametypes', (req, res) => {
@@ -165,17 +232,28 @@ api.get('/status', (req, res) => {
 api.get('/games', (req, res) => {
   const limit = Math.min(parseInt(req.query.limit) || 100, 1000);
   const offset = parseInt(req.query.offset) || 0;
-  res.json(db.listGames(limit, offset));
+  const rows = db.listGames(limit, offset).map(row => unsavedRecording(row.id) || row);
+  if (offset === 0) {
+    // Even the initial insert may have failed, leaving no row to open.
+    for (const [id,entry] of activeGames) {
+      if (entry.doneData?.saveError && !rows.some(row => row.id === id)) rows.unshift(unsavedRecording(id));
+    }
+  }
+  res.json(rows);
 });
 
 api.get('/games/:id', (req, res) => {
-  const game = db.getGame(req.params.id);
+  const game = unsavedRecording(req.params.id) || db.getGame(req.params.id);
+  if (game?.saveError) game.session_stats = activeGames.get(req.params.id).gameRef.sessionStats;
   if (!game) return res.status(404).json({ error: '找不到对局' });
   res.json(game);
 });
 
 api.get('/games/:id/logs', (req, res) => {
-  const logs = db.getGameLogs(req.params.id);
+  const entry = activeGames.get(req.params.id);
+  const logs = entry?.doneData?.saveError
+    ? entry.events.map((event, _seq) => ({...event, _seq}))
+    : db.getGameLogs(req.params.id);
   if (!logs.length) return res.status(404).json({ error: '找不到对局' });
   res.json(logs);
 });
@@ -359,17 +437,22 @@ api.post('/games/run', async (req, res) => {
       game._sseEvents = activeGame.events;
 
       // Save to DB immediately
-      db.saveGame(game);
+      checkpoint(game);
 
       // Register in activeGames with the real ID
       activeGames.set(game.id, activeGame);
 
       // Periodic save every 10 seconds
       saveInterval = setInterval(() => {
-        if (gameRef) db.saveGame(gameRef);
+        if (gameRef) checkpoint(gameRef);
       }, 10000);
     },
   });
+
+  gamePromise.then(
+    game => finishRecording(activeGame, game, saveInterval),
+    err => finishRecording(activeGame, gameRef, saveInterval, err),
+  );
 
   // Wait a tick for the game to be set up and get an ID
   // The game starts running asynchronously
@@ -383,46 +466,6 @@ api.post('/games/run', async (req, res) => {
 
   // Return gameId immediately (game runs in background)
   res.json({ gameId });
-
-  // Handle game completion
-  gamePromise.then(game => {
-    clearInterval(saveInterval);
-    db.saveGame(game);
-    const tokens = game.tokenUsage;
-    const doneData = {
-      id: game.id,
-      status: game.errorStatus ? 'error' : 'finished',
-      gameType: game.gameType,
-      winner: game.winner,
-      winReason: game.winReason,
-      rounds: game.round,
-      players: game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
-      tokensInput: tokens.input,
-      tokensOutput: tokens.output,
-      tokensCacheRead: tokens.cacheRead || 0,
-      tokensCacheWrite: tokens.cacheWrite || 0,
-      tokensTotalSent: tokens.totalSent || 0,
-      apiCalls: tokens.calls,
-      providerError: game.providerError,
-    };
-
-    activeGame.finished = true;
-    activeGame.doneData = doneData;
-    emitter.emit('done', doneData);
-
-    // Clean up after 5 minutes (let late joiners catch up)
-    if (activeGame.stopped) activeGames.delete(game.id)
-    else setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
-  }).catch(err => {
-    clearInterval(saveInterval);
-    if (gameRef) db.saveGame(gameRef);
-
-    activeGame.finished = true;
-    if (emitter.listenerCount('error')) emitter.emit('error', { error: err.message });
-    if (gameId) {
-      activeGames.delete(gameId);
-    }
-  });
 });
 
 // Battle mode: launch N games with alternating roles
@@ -513,13 +556,18 @@ api.post('/games/battle', async (req, res) => {
         gameRef = game;
         activeGame.gameRef = game;
         game._sseEvents = activeGame.events;
-        db.saveGame(game);
+        checkpoint(game);
         activeGames.set(game.id, activeGame);
         saveInterval = setInterval(() => {
-          if (gameRef) db.saveGame(gameRef);
+          if (gameRef) checkpoint(gameRef);
         }, 10000);
       },
     });
+
+    gamePromise.then(
+      game => finishRecording(activeGame, game, saveInterval),
+      err => finishRecording(activeGame, gameRef, saveInterval, err),
+    );
 
     // Wait for game to initialize
     await new Promise(resolve => setTimeout(resolve, 150));
@@ -527,40 +575,6 @@ api.post('/games/battle', async (req, res) => {
     if (gameRef?.id) {
       gameIds.push(gameRef.id);
     }
-
-    // Handle completion in background
-    gamePromise.then(game => {
-      clearInterval(saveInterval);
-      db.saveGame(game);
-      const tokens = game.tokenUsage;
-      const doneData = {
-        id: game.id,
-        status: game.errorStatus ? 'error' : 'finished',
-        gameType: game.gameType,
-        winner: game.winner,
-        winReason: game.winReason,
-        rounds: game.round,
-        players: game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
-        tokensInput: tokens.input,
-        tokensOutput: tokens.output,
-        tokensCacheRead: tokens.cacheRead || 0,
-        tokensCacheWrite: tokens.cacheWrite || 0,
-        tokensTotalSent: tokens.totalSent || 0,
-        apiCalls: tokens.calls,
-        providerError: game.providerError,
-      };
-      activeGame.finished = true;
-      activeGame.doneData = doneData;
-      emitter.emit('done', doneData);
-      if (activeGame.stopped) activeGames.delete(game.id)
-      else setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
-    }).catch(err => {
-      clearInterval(saveInterval);
-      if (gameRef) db.saveGame(gameRef);
-      activeGame.finished = true;
-      if (emitter.listenerCount('error')) emitter.emit('error', { error: err.message });
-      if (gameRef?.id) activeGames.delete(gameRef.id);
-    });
   }
 
   res.json({ gameIds, count: gameIds.length });
@@ -580,6 +594,14 @@ api.post('/games/:id/resume', (req, res) => {
 api.post('/games/:id/stop', (req, res) => {
   stopGame(req.params.id);
   res.json({ ok: true, action: 'stopped' });
+});
+
+api.post('/games/:id/retry-save', (req, res) => {
+  const entry = activeGames.get(req.params.id);
+  if (!entry?.doneData?.saveError) return res.status(409).json({error:'本局没有待重试的存档。'});
+  if (!checkpoint(entry.gameRef)) return res.status(503).json({error:entry.doneData.saveError});
+  activeGames.delete(req.params.id);
+  res.json({ok:true});
 });
 
 // Bulk save: set saved=1 for all given IDs (must be before :id/save)
@@ -629,6 +651,9 @@ api.delete('/games', (req, res) => {
   if ([...activeGames.values()].some(game => !game.finished)) {
     return res.status(409).json({error:'正在保存对局，请稍后重试。'});
   }
+  if ([...activeGames.values()].some(game => game.doneData?.saveError)) {
+    return res.status(409).json({error:'有对局尚未写入数据库，请先重试保存。'});
+  }
   const count = db.deleteUnfinishedGames();
   for (const id of activeGames.keys()) if (!db.getGame(id)) activeGames.delete(id);
   res.json({ ok: true, deleted: count });
@@ -649,9 +674,9 @@ api.get('/games/:id/sessions', (req, res) => {
   }
   
   // Try finished game sessions stored on game object
-  if (active?.gameRef?.sessions) {
+  if (active?.gameRef?.sessions || active?.gameRef?.sessionStats) {
     const players = active.gameRef.players || [];
-    return res.json({ sessions: active.gameRef.sessions, players: players.map((p, i) => ({
+    return res.json({ sessions: active.gameRef.sessions || active.gameRef.sessionStats, players: players.map((p, i) => ({
       index: i, name: p.name, role: p.role, party: p.party, team: p.team, alive: p.alive, model: p.model, word: p.word,
     }))});
   }

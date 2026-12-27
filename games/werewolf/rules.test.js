@@ -404,12 +404,16 @@ test('警长票与放逐票用真实座号，理由只保留50字，收齐后才
   await step(g)
   await step(g)
   for (const kind of ['mayor_vote','vote']) {
+    const reasons = g.log.filter(e=>e.type==='vote_reason' && e.election===(kind==='mayor_vote'))
+    assert.equal(reasons.length,kind==='vote'?7:5)
+    assert(g.log.indexOf(reasons[0]) > g.log.findLastIndex(e=>e.type===kind))
     const votes = g.log.filter(e=>e.type===kind)
     assert.equal(votes.length,kind==='vote'?8:6)
     for (const e of votes) {
       const label = e.pick || e.target
       const seat = g.players.findIndex(p=>p.name===label)+1
-      assert.equal(e.message,seat ? '投'+seat+'号，'+'票'.repeat(50) : '弃票')
+      assert.equal(e.message,seat ? '投'+seat+'号' : '弃票')
+      if (seat) assert.equal(reasons.find(r=>r.player===(e.voter || e.player)).message,'投'+seat+'号，'+'票'.repeat(50))
       assert(g.history.some(line=>line.includes(e.message)))
     }
   }
@@ -1031,7 +1035,7 @@ test('首夜中毒的狼警选自爆：只结算一次，其他死者照常留�
   assert(!g.players[0].alive && !g.players[7].alive)
 })
 
-test('上警表态缺少心理活动时展示私下理由或真实选择，保留原有心理活动',async () => {
+test('缺少心理活动时使用中性文案，不公开行动理由，保留真实心理活动',async () => {
   const g = fixture(8,(_,i,t) => {
     if (t.kind !== 'mayor_candidacy') return {action:'pass'}
     if (i===0) return {action:'pass',thought:'   ',message:'我不上警，先听听警上的发言。'}
@@ -1043,9 +1047,9 @@ test('上警表态缺少心理活动时展示私下理由或真实选择，保�
   await step(g)
   const notes = g.log.filter(e=>e.type==='thought').slice(0,8)
   assert.equal(notes.length,8)
-  assert.equal(notes[0].thought,'行动理由：我不上警，先听听警上的发言。')
+  assert.equal(notes[0].thought,'正在做决定。')
   assert.equal(notes[1].thought,'先争取警徽。')
-  assert.equal(notes[2].thought,'选择不上警')
+  assert.equal(notes[2].thought,'正在做决定。')
   assert(!g.history.some(line=>line.includes('先听听警上')))
 })
 
@@ -1151,4 +1155,112 @@ test('同渠道穿插限流、非法 JSON 后仍保留致命计数',async t=>{
   const g=await runGame(ww,{playerCount:5})
   assert.equal(calls,4)
   assert.equal(g.winReason,'provider_error')
+})
+
+
+test('自爆与猎人开枪前的兜底不透露动作或目标', async () => {
+  for (const kind of ['mayor_candidacy','shoot']) {
+    const g=fixture(8,(_,i,task)=>{
+      if (kind==='mayor_candidacy' && task.kind===kind && i===0) return {action:'explode',message:'我要自爆'}
+      if (kind==='shoot' && task.kind==='shoot') return {action:'shoot',target:1,message:'我要带走1号'}
+      return {action:'pass'}
+    })
+    g.enableThoughts=true
+    g.phase='day'
+    if (kind==='shoot') {
+      g.electMayor=false
+      g.pending=[{index:g.players.findIndex(p=>p.role==='hunter'),cause:'wolf'}]
+    }
+    await step(g)
+    const idx=g.log.findIndex(e=>e.type===(kind==='shoot'?'hunter_shot':'explosion'))
+    assert(idx>0)
+    assert.equal(g.log[idx-1].thought,'正在做决定。')
+    assert(!JSON.stringify(g.log.slice(0,idx)).includes('我要'))
+  }
+})
+
+test('秘密投票先展示所有票型，再显示理由和真实分析；中途自爆丢弃全部暂存',async ()=>{
+  for (const interrupt of [false,true]) {
+    const g=fixture(7,(_,i,task)=>{
+      if(task.kind!=='vote') return {action:'pass'}
+      if (interrupt && i===1) return {action:'explode',message:'我要自爆'}
+      return {action:'vote',target:5,message:'投5号，票型可疑',thought:'秘密分析'+i}
+    })
+    g.enableThoughts=true
+    g.phase='day'
+    await step(g)
+    const last=g.log.findLastIndex(e=>e.type==='vote')
+    const first=g.log.findIndex(e=>e.type==='vote_reason')
+    if (interrupt) {
+      assert(g.log.some(e=>e.type==='explosion'))
+      assert.equal(last,-1)
+      assert.equal(first,-1)
+    } else {
+      assert(last>=0 && first>last)
+      assert.equal(g.log[first].privateNote,'秘密分析0')
+      assert(!g.history.some(line=>line.includes('秘密分析')))
+    }
+    assert(!/秘密分析|票型可疑/.test(JSON.stringify(interrupt ? g.log : g.log.slice(0,last+1))))
+  }
+})
+
+test('忽略无动作和当前阶段非法的对象，直接采用后面的合法 JSON',async t=>{
+  let calls=0
+  mockChat(t,()=>{
+    calls++
+    return result('参考 {"note":1} 示例 {"action":"kill","target":1} 决定 {"action":"vote","target":2}')
+  })
+  const g=fixture(7)
+  const reply=await requestDecision(g,0,{kind:'vote',actions:['pass','vote'],targets:[1]})
+  assert.equal(reply.action,'vote')
+  assert.equal(reply.target,2)
+  assert.equal(calls,1)
+  clearGameSessions(g.id)
+})
+
+test('400/422 常见网关模型错误文案在第二次熔断',async t=>{
+  for (const message of ['model does not exist','model moonshot/v3 does not exist','UNKNOWN MODEL','Model not found','Invalid Model','No Such Model']) {
+    let calls=0
+    mockChat(t,()=>Response.json({error:{message}},{status:++calls===1?400:422}))
+    const g=await runGame(ww,{playerCount:5})
+    assert.equal(calls,2)
+    assert.equal(g.winReason,'provider_error')
+    t.mock.restoreAll()
+  }
+})
+
+test('429 退避途中暂停，中断长等待，恢复即发起待重试请求', {timeout:3000},async t=>{
+  let id, calls=0, sent
+  const started=new Promise(resolve=>sent=resolve)
+  mockChat(t,()=>{
+    if (++calls===1) {
+      sent()
+      return Response.json({},{status:429,headers:{'retry-after':'60'}})
+    }
+    return result('{"action":"pass"}',5000,2)
+  })
+  const running=runGame(ww,{playerCount:5,tokenBudget:4000,onGameRef:g=>{id=g.id}})
+  t.after(()=>stopGame(id))
+  await started
+  await new Promise(resolve=>setImmediate(resolve))
+  pauseGame(id)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert(getGameControl(id).resumePromise)
+  assert.equal(calls,1)
+  resumeGame(id)
+  assert.equal((await running).winReason,'token_budget')
+  assert.equal(calls,2)
+})
+
+
+test('SDK 深层错误可识别模型不存在，普通参数错误不会被熔断',async t=>{
+  let calls=0
+  mockChat(t,()=>{
+    if (++calls<=2) throw Object.assign(new Error('SDK error'),{status:422,response:{data:{error:{message:'invalid argument'}}}})
+    throw Object.assign(new Error('SDK error'),{status:400,error:{error:{message:'Unknown Model'}}})
+  })
+  const g=await runGame(ww,{playerCount:5})
+  assert.equal(calls,4)
+  assert.equal(g.winReason,'provider_error')
+  assert.equal(g.providerError.status,400)
 })

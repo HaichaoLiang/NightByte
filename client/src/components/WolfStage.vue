@@ -50,7 +50,7 @@ const active = computed(() => seats.value.find(p => p.name === speaker.value))
 const phases = {
   guard_action:'守卫行动', election_start:'上警', campaign:'竞选发言', pk:'平票对决',
   explosion:'狼人自爆', hunter_shot:'开枪结算', last_words:'遗言', muted:'禁言',
-  game_start:'入席', mayor_candidacy:'竞选警长', mayor_vote:'警长投票', mayor_elected:'警长当选',
+  game_start:'入席', mayor_candidacy:'竞选警长', mayor_vote:'警长投票', vote_reason:'投票理由', mayor_elected:'警长当选',
   mayor_successor:'警徽移交', wolf_chat:'狼队密谈', night_start:'入夜', wolf_action:'狼人行动',
   seer_action:'预言家查验', witch_decision:'女巫行动', dawn:'天亮', discussion:'自由讨论',
   vote:'放逐投票', elimination:'放逐结果', runoff:'平票加投', no_elimination:'无人出局',
@@ -101,6 +101,7 @@ const line = computed(() => {
     case 'night_start': return '天黑请闭眼。'
     case 'no_elimination': return '本轮无人被放逐。'
     case 'vote': return e.message || (e.target === '弃票' ? '我弃票' : '我投给 ' + (e.targetName || e.target)) + (e.weight === 1.5 ? '（警长 1.5 票）' : '')
+    case 'vote_reason': return e.message
     case 'mayor_vote': return e.message || (e.pick === '弃票' ? '我弃票' : '我支持 ' + e.pick + ' 当警长')
     case 'mayor_candidacy': return (e.runs ? '我要竞选警长。' : '我放弃竞选。') + (e.reason || '')
     case 'mayor_elected': return e.player + ' 当选警长'

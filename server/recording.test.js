@@ -97,6 +97,33 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   assert.equal((await api(route,'DELETE')).status,200)
   assert.equal((await api(route+'/stream')).status,404)
 
+  // Simulate a disk failure after the game row was written but before
+  // the final log entry. The transaction must roll back and keep the replay.
+  calls=0
+  const unsaved=await create()
+  const path='/'+unsaved
+  db.exec("CREATE TEMP TRIGGER block_final BEFORE INSERT ON game_logs WHEN NEW.type='game_end' BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+  assert.equal((await api(path+'/stop','POST')).status,200)
+  const memoryReplay=await (await api(path+'/stream')).text()
+  assert(memoryReplay.includes('saveError') && memoryReplay.includes('stopped_by_user'))
+  assert.equal(getGame(unsaved).status,'running')
+  const info=await (await api(path)).json()
+  assert(info.saveError.includes('内存'))
+  assert.equal(info.win_reason,'stopped_by_user')
+  const logs=await (await api(path+'/logs')).json()
+  assert.equal(logs.at(-1).type,'game_end')
+  assert.equal(logs.at(-1)._seq,logs.length-1)
+  const inspector=await (await api(path+'/sessions')).json()
+  assert(Object.keys(inspector.sessions).length>0)
+  assert.equal((await api(path+'/retry-save','POST')).status,503)
+  assert.equal((await api('?status=unfinished','DELETE')).status,409)
+  db.exec('DROP TRIGGER block_final')
+  assert.equal((await api(path+'/retry-save','POST')).status,200)
+  assert.equal(getGame(unsaved).win_reason,'stopped_by_user')
+  assert.deepEqual(getGameLogs(unsaved),logs)
+  assert.equal((await api(path+'/retry-save','POST')).status,409)
+  assert(!(await (await api(path+'/stream')).text()).includes('saveError'))
+
   broken=true
   const before=calls
   const failure=await create()

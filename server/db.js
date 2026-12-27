@@ -242,6 +242,11 @@ export function listEnabledModels() {
 
 export function saveGame(game) {
   const db = getDb();
+  // Publish the final game row and the matching replay together or neither.
+  db.transaction(() => writeGame(db, game))();
+}
+
+function writeGame(db, game) {
 
   const upsert = db.prepare(`
     INSERT INTO games (id, game_type, model, model_good, model_evil, player_count, rounds, winner, win_reason, players, terms,
@@ -303,13 +308,9 @@ export function saveGame(game) {
     VALUES (?, ?, ?, ?, ?)
   `);
 
-  const saveAll = db.transaction(() => {
-    events.forEach((entry, i) => {
-      insertLog.run(game.id, i, entry.type, entry.round || null, JSON.stringify(entry));
-    });
+  events.forEach((entry, i) => {
+    insertLog.run(game.id, i, entry.type, entry.round || null, JSON.stringify(entry));
   });
-
-  saveAll();
 }
 
 export function listGames(limit = 50, offset = 0) {
