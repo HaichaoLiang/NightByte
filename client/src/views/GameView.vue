@@ -1,5 +1,8 @@
 <template>
   <div class="game-view">
+    <div v-if="!isStatic && !saveWarning && (isLive ? sseState.status === 'finished' : game && game.status !== 'running')" class="replay-actions">
+      <button class="btn-danger" :disabled="deleting" @click="removeReplay">{{ deleting ? '删除中…' : '删除对局' }}</button>
+    </div>
     <div v-if="saveWarning" role="alert" class="error">
       {{ saveWarning }}
       <button class="btn-warning" :disabled="saving" @click="retrySave">{{ saving ? '保存中…' : '重试保存' }}</button>
@@ -85,6 +88,8 @@
 </template>
 
 <script setup>
+import { useRouter } from 'vue-router'
+import { useGameDeletion } from '../composables/useGameDeletion'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useGameSSE } from '../composables/useGameSSE'
 import { fetchGame, fetchGameLogs, isStatic } from '../composables/useApi'
@@ -107,6 +112,18 @@ const error = ref(null)
 const isLive = ref(false)
 
 const { events: liveEvents, state: sseState, connectToStream, disconnect, pause, resume, stop } = useGameSSE()
+
+const router = useRouter()
+const { deleting, deleteGames } = useGameDeletion()
+
+async function removeReplay() {
+  try {
+    const row = isLive.value ? await fetchGame(props.id) : game.value
+    if (await deleteGames([row])) await router.replace('/games')
+  } catch (err) {
+    window.alert(err.message)
+  }
+}
 
 const saving = ref(false)
 const saveWarning = computed(() => isLive.value ? sseState.value.saveError : game.value?.saveError)
@@ -302,6 +319,8 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.replay-actions { display:flex; justify-content:flex-end; margin-bottom:12px; }
+.replay-actions button { padding: .5rem .9rem; }
 .game-view:has(.forest) > .game-controls {
   margin: 16px 2px;
   gap: 12px;

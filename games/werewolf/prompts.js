@@ -125,9 +125,9 @@ export async function decide(game, i, task) {
     '第' + game.round + '轮。座号从1开始。' + game.players.map((p,j) => (j+1)+'号 '+p.name+(p.alive?'':'（出局）')+(game.mayor===j?'（警长）':'')).join('，'),
     ...history, ...player.inbox.map(t => '【仅你可见】' + t),
     task.prompt,
-    task.actions.some(action => aimed.has(action)) ? '涉及目标的动作必须带合法 target。禁止把理由或私下分析放进 action 或 target。' : '',
+    task.actions.some(action => aimed.has(action)) ? '涉及目标的动作必须带合法 target。理由和角色独白不得放进 action 或 target。' : '',
     speakingRules(task.kind),
-    game.enableThoughts ? `thought 必填，不能省略或留空，即使不上警、弃票、过麦也要给出理由。只写私下判断和下一步计划，不要复述场面，不写流水账。严格限制在 ${thoughtLimit} 字内（含标点），不要超限，勿在 message 中泄露。` : '',
+    game.enableThoughts ? `thought 是给观众看的角色独白。以角色的第一人称写一句自然的中文台词，表达当下的情绪或顾虑，最多 ${thoughtLimit} 字（含标点）。例如“这桌太安静了，我反倒有点紧张。”不要剧透即将做出的动作、目标或票型，不要复述 message。没有合适的台词就填空字符串。` : '',
     'action 可选：' + task.actions.join(' / ') + '。target 填座号，合法编号：' + task.targets.map(t => t+1).join('、') + '。不选填 0。',
     task.interrupt ? '你可改用 explode 立即自爆。' : '',
     task.canPlan && plannedTarget != null ? '你现有的自爆计划：等'+(plannedTarget+1)+'号发言后自爆。' : '',
@@ -138,7 +138,7 @@ export async function decide(game, i, task) {
       target:aimed.has(cancelAction) ? task.targets[0]+1 : 0, explodeAfter:0, cancelPlan:true
     }) : '',
     '格式：{"action":"动作","target":0,"message":"当前发言或理由"' +
-      (game.enableThoughts ? ',"thought":"私下判断和下一步计划"' : '') +
+      (game.enableThoughts ? ',"thought":"给观众的第一人称角色独白"' : '') +
       (task.canPlan ? ',"explodeAfter":0,"cancelPlan":false' : '') + '}',
   ].filter(Boolean).join('\n')
   // Consume the delta once, even on timeout. The second attempt reuses the

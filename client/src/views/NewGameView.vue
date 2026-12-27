@@ -138,7 +138,8 @@
         <div class="form-group thoughts-option">
           <label>
             <input type="checkbox" v-model="enableThoughts" />
-            私下分析（发言前生成分析，会增加 Token 用量）
+            <span v-if="wolf">角色独白（观众可见，会增加 Token 用量）</span>
+            <span v-else>私下分析（发言前生成分析，会增加 Token 用量）</span>
           </label>
         </div>
         <button

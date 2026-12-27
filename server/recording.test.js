@@ -71,6 +71,10 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
     assert(data.includes(match))
   }
   await readUntil('game_start')
+  const bulkDelete=ids=>api('/bulk-delete','POST',{ids})
+  assert.equal((await bulkDelete([])).status,400)
+  assert.equal((await bulkDelete([recording])).status,400)
+  assert(getGameControl(recording))
   const initialSignal = pending
   assert.equal((await api(route+'/pause','POST')).status,200)
   await readUntil('game_paused')
@@ -115,6 +119,8 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   assert.equal(logs.at(-1)._seq,logs.length-1)
   const inspector=await (await api(path+'/sessions')).json()
   assert(Object.keys(inspector.sessions).length>0)
+  assert.equal((await bulkDelete([unsaved])).status,409)
+  assert.equal((await api(path,'DELETE')).status,409)
   assert.equal((await api(path+'/retry-save','POST')).status,503)
   assert.equal((await api('?status=unfinished','DELETE')).status,409)
   db.exec('DROP TRIGGER block_final')
@@ -133,4 +139,25 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   assert.equal(detail.status,401)
   assert(detail.message.includes('mockstudio') && detail.message.includes('kimi-k3'))
   assert(!detail.message.includes('secret body'))
+
+  const ids=[unsaved,failure]
+  assert.equal((await bulkDelete([unsaved,'unknown-id'])).status,404)
+  assert(getGame(unsaved))
+  assert.equal((await api(path+'/save','PUT')).status,200)
+  assert.equal((await bulkDelete(ids)).status,409)
+  assert.equal((await api(path+'/save','PUT')).status,200)
+  db.exec("CREATE TEMP TRIGGER block_delete BEFORE DELETE ON games WHEN OLD.status='error' BEGIN SELECT RAISE(ABORT, 'locked'); END")
+  assert.equal((await bulkDelete(ids)).status,500)
+  assert.deepEqual(getGameLogs(unsaved),logs)
+  assert(getGame(failure))
+  db.exec('DROP TRIGGER block_delete')
+  const removed=await bulkDelete(ids)
+  assert.equal(removed.status,200)
+  assert.equal((await removed.json()).deleted,2)
+  for (const id of ids) {
+    assert.equal(getGame(id),null)
+    assert.deepEqual(getGameLogs(id),[])
+    assert.equal((await api('/'+id+'/stream')).status,404)
+    assert.deepEqual((await (await api('/'+id+'/sessions')).json()).sessions,{})
+  }
 })

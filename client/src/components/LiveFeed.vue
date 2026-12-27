@@ -45,6 +45,7 @@
         :key="i"
         :event="event"
         :playerRoles="playerRoles"
+        :gameType="gameType"
         :id="roundAnchorId(event, i)"
       />
     </template>

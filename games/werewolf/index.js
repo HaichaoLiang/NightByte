@@ -1,6 +1,7 @@
 import { ProviderFailure, BudgetExceeded } from '../../core/game-limits.js'
 import { setTimeout as wait } from 'node:timers/promises'
 import * as engine from './engine.js'
+import { monologue, neutralNote } from './monologue.js'
 import { decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
 import { roleNames } from './roles.js'
 export { defaultTokenBudget, defaultHistoryRounds } from './budget.js'
@@ -153,12 +154,12 @@ class Referee {
     }
     await this.checkPause()
     const action = textOf(reply.action).toLowerCase()
-    const thought = g.enableThoughts && !reply.modelFailed ? clip(textOf(reply.thought),thoughtLimit) : ''
+    const thought = g.enableThoughts && !reply.modelFailed ? clip(monologue(reply.thought),thoughtLimit) : ''
     // A missing note must not reveal the decision before its public event.
     // Ballot notes are held privately until every target has been revealed.
     if (g.enableThoughts && action && !reply.modelFailed && !isBallot(kind)) {
       this.emit('thought', {
-        player:actor.name, thought:thought || '正在做决定。', source:thought ? 'thought' : 'neutral',
+        player:actor.name, thought:thought || neutralNote, source:thought ? 'thought' : 'neutral',
       })
     }
     if (reply.muted) {

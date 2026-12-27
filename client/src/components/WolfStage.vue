@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref, watch, onUnmounted, onMounted } from 'vue'
+import { monologue, neutralNote } from '../../../games/werewolf/monologue.js'
 import { zh } from '../utils/zh'
 
 const props = defineProps({ events: Array, players: Array, live: Boolean })
@@ -55,7 +56,7 @@ const phases = {
   seer_action:'预言家查验', witch_decision:'女巫行动', dawn:'天亮', discussion:'自由讨论',
   vote:'放逐投票', elimination:'放逐结果', runoff:'平票加投', no_elimination:'无人出局',
   provider_error:'渠道连续错误', budget_exceeded:'预算耗尽', withdrawal:'退水确认', explosion_expired:'自爆计划失效', model_pass:'模型跳过', budget_warning:'预算提醒',
-  game_end:'终局', thought:'私下分析', narrator:'主持播报', error:'异常', game_paused:'比赛暂停', game_resumed:'比赛继续'
+  game_end:'终局', thought:'角色独白', narrator:'主持播报', error:'异常', game_paused:'比赛暂停', game_resumed:'比赛继续'
 }
 const state = computed(() => {
   const dead = new Set()
@@ -96,7 +97,7 @@ const line = computed(() => {
     case 'hunter_shot': return e.message
     case 'narrator': return zh(e.message)
     case 'discussion': return e.message
-    case 'thought': return e.thought || e.message
+    case 'thought': return monologue(e.thought || e.message) || neutralNote
     case 'wolf_chat': return e.message
     case 'night_start': return '天黑请闭眼。'
     case 'no_elimination': return '本轮无人被放逐。'
@@ -123,7 +124,7 @@ const line = computed(() => {
   }
 })
 const seatIndex = computed(() => seats.value.indexOf(active.value))
-const note = computed(() => String(current.value.privateNote || ''))
+const note = computed(() => monologue(current.value.privateNote))
 const dialogue = computed(() => String(line.value || ''))
 const shown = ref(0)
 const page = ref(0)
@@ -326,11 +327,11 @@ function play() {
         <div v-if="active" class="identity" :title="active.model">{{ zh(active.role) }}</div>
         <div class="scroll" :key="page" aria-live="polite">
           <section v-if="previousMind" class="mind previous">
-            <h3>内心活动</h3>
+            <h3>角色独白</h3>
             <p>{{ previousMind }}</p>
           </section>
           <section :class="chunk.kind">
-            <h3>{{ chunk.kind === 'mind' ? '内心活动' : current.type === 'wolf_chat' ? '狼队密谈' : ['discussion','mayor_candidacy','campaign','pk'].includes(current.type) ? '公开发言' : '现场播报' }}
+            <h3>{{ chunk.kind === 'mind' ? '角色独白' : current.type === 'wolf_chat' ? '狼队密谈' : ['discussion','mayor_candidacy','campaign','pk'].includes(current.type) ? '公开发言' : '现场播报' }}
               <small v-if="pages.length>1">{{ page+1 }} / {{ pages.length }}</small>
             </h3>
             <p>{{ chunk.text.slice(0, shown) }}<i v-if="shown < fullLength">▋</i></p>

@@ -623,19 +623,36 @@ api.put('/games/:id/save', (req, res) => {
   res.json({ ok: true, saved: result.saved });
 });
 
-// Delete a single game
-api.delete('/games/:id', (req, res) => {
-  // Don't allow deleting running games
-  const running = listRunningGames();
-  if (running.some(g => g.id === req.params.id)) {
-    return res.status(400).json({ error: '请先停止正在运行的对局。' });
+function removeRecordings(ids, res) {
+  const running = new Set(listRunningGames().map(game => game.id));
+  const lookup = db.getDb().prepare('SELECT saved FROM games WHERE id = ?');
+  for (const id of ids) {
+    if (running.has(id)) return res.status(400).json({error:'请先停止正在运行的对局。'});
+    const entry = activeGames.get(id);
+    if (entry && !entry.finished) return res.status(409).json({error:'正在保存对局，请稍后重试。'});
+    if (entry?.doneData?.saveError) return res.status(409).json({error:'请先在回放页重试保存。'});
+    const row = lookup.get(id);
+    if (!row) return res.status(404).json({error:'对局不存在，请刷新列表。'});
+    if (ids.length > 1 && row.saved) return res.status(409).json({error:'所选对局中有已收藏记录，请刷新后单独操作。'});
   }
-  const entry = activeGames.get(req.params.id);
-  if (entry && !entry.finished) return res.status(409).json({error:'正在保存对局，请稍后重试。'});
-  const deleted = db.deleteGame(req.params.id);
-  if (deleted) activeGames.delete(req.params.id);
-  if (!deleted) return res.status(404).json({ error: '找不到对局' });
-  res.json({ ok: true, deleted: 1 });
+  try {
+    const deleted = db.deleteGames(ids);
+    for (const id of ids) activeGames.delete(id);
+    res.json({ok:true, deleted});
+  } catch (err) {
+    console.error('[recording] 删除对局失败', err.message);
+    res.status(500).json({error:'删除失败，本次选择的对局均已保留。'});
+  }
+}
+
+api.delete('/games/:id', (req, res) => removeRecordings([req.params.id], res));
+
+api.post('/games/bulk-delete', (req, res) => {
+  const ids = req.body?.ids;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || !id.trim())) {
+    return res.status(400).json({error:'请一次选择 1–100 局。'});
+  }
+  removeRecordings([...new Set(ids)], res);
 });
 
 // Delete all unfinished games

@@ -4,7 +4,7 @@
       <h1>对局</h1>
       <div class="header-actions" v-if="!isStatic">
         <button
-          v-if="unfinishedCount > 0"
+          v-if="unfinishedCount > 0" :disabled="deleting"
           class="btn-danger btn-small"
           @click="cleanupUnfinished"
         >清理 {{ unfinishedCount }} 未完成对局</button>
@@ -55,6 +55,9 @@
         </div>
 
         <div class="filter-right">
+          <button v-if="selectedIds.length" class="btn-danger btn-small" :disabled="deleting" @click="removeGames(selectedGames)">
+            {{ deleting ? '删除中…' : '删除选中（' + selectedIds.length + '）' }}
+          </button>
           <button
             v-if="hasActiveFilters"
             class="filter-btn clear-btn"
@@ -85,6 +88,12 @@
       <table class="games-table">
         <thead>
           <tr>
+            <th v-if="!isStatic" class="select-cell">
+              <input type="checkbox" aria-label="全选本页未收藏的可删除对局" title="全选本页未收藏的可删除对局"
+                :disabled="deleting || !selectable.length" :checked="allSelected"
+                :indeterminate="selectedIds.length > 0 && !allSelected"
+                @change="selectedIds = $event.target.checked ? selectable.map(g => g.id) : []" />
+            </th>
             <th>类型</th>
             <th class="right">正方</th>
             <th></th>
@@ -93,7 +102,7 @@
             <th>轮数</th>
             <th>胜方</th>
             <th>日期</th><th>观战</th>
-            <th v-if="!isStatic"></th>
+            <th v-if="!isStatic">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -103,6 +112,10 @@
             class="game-row"
             @click="$router.push(`/game/${g.id}`)"
           >
+            <td v-if="!isStatic" class="select-cell" @click.stop>
+              <input type="checkbox" v-model="selectedIds" :value="g.id" :aria-label="'选择对局 ' + g.id.slice(0,8)"
+                :disabled="deleting || !canSelect(g)" :title="g.saved ? '已收藏的对局只能单独删除' : '选择对局'" />
+            </td>
             <td class="type-cell">
               {{ gameTypeLabel(g.game_type) }}
               <span v-if="g.status === 'error'" class="error-badge">错误</span>
@@ -129,9 +142,10 @@
               >{{ g.saved ? '★' : '☆' }}</button>
               <button
                 class="btn-delete-small"
-                @click.stop="deleteGame(g)"
-                title="删除对局"
-              >🗑</button>
+                :disabled="deleting || g.status === 'running' || !!g.saveError"
+                :title="g.saveError ? '请先重试保存' : g.status === 'running' ? '请先结束比赛' : '删除对局'"
+                @click.stop="removeGames([g])"
+              >删除</button>
             </td>
           </tr>
         </tbody>
@@ -155,6 +169,7 @@
 <script setup>
 import { zh } from '../utils/zh'
 import { ref, computed, onMounted, watch } from 'vue'
+import { useGameDeletion } from '../composables/useGameDeletion'
 import { fetchGames, isStatic } from '../composables/useApi'
 import { formatDate, shortModel } from '../utils/format'
 
@@ -186,6 +201,7 @@ const selectedEvilModels = ref(new Set(saved.evilModels || []))
 const goodFilterOpen = ref(false)
 const evilFilterOpen = ref(false)
 const currentPage = ref(1)
+const selectedIds = ref([])
 const PAGE_SIZE = 100
 
 function toggleGoodModel(m) {
@@ -356,6 +372,7 @@ function goToPage(p) {
 
 // Reset page when any filter changes, persist filters
 watch([activeFilter, selectedGoodModels, selectedEvilModels], () => {
+  selectedIds.value = []
   currentPage.value = 1
   saveFilters()
 })
@@ -407,19 +424,24 @@ async function starAllFiltered() {
   } catch {}
 }
 
-async function deleteGame(g) {
-  if (!confirm(`确认删除对局 ${g.id.slice(0, 8)} 吗？`)) return
-  try {
-    const res = await fetch(`/api/games/${g.id}`, { method: 'DELETE' })
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      alert(err.error || '删除失败')
-      return
-    }
-    allGames.value = allGames.value.filter(x => x.id !== g.id)
-  } catch (e) {
-    alert(e.message)
-  }
+const { deleting, deleteGames } = useGameDeletion()
+const canSelect = g => !g.saved && !g.saveError && g.status !== 'running'
+const selectable = computed(() => paginatedGames.value.filter(canSelect))
+const selectedGames = computed(() => selectable.value.filter(g => selectedIds.value.includes(g.id)))
+const allSelected = computed(() => selectable.value.length > 0 && selectedGames.value.length === selectable.value.length)
+
+// Keep the selection confined to the visible page, including after starring a game.
+watch(selectable, rows => {
+  const ids = new Set(rows.map(g => g.id))
+  selectedIds.value = selectedIds.value.filter(id => ids.has(id))
+})
+watch(currentPage, () => { selectedIds.value = [] })
+watch(totalPages, pages => { currentPage.value = Math.min(currentPage.value, Math.max(1, pages)) })
+
+async function removeGames(rows) {
+  if (!await deleteGames(rows)) return
+  const removed = new Set(rows.map(g => g.id))
+  allGames.value = allGames.value.filter(g => !removed.has(g.id))
 }
 
 async function cleanupUnfinished() {
@@ -618,20 +640,21 @@ onMounted(async () => {
   padding: 0.3rem 0.6rem;
 }
 
+.select-cell { width: 1%; text-align:center; }
+.select-cell input { width:16px; height:16px; cursor:pointer; accent-color:var(--accent); }
 .btn-delete-small {
   background: transparent;
-  border: none;
+  color: #ff8585;
+  border: 1px solid transparent;
+  padding: 0.3rem 0.5rem;
   cursor: pointer;
-  font-size: 0.85rem;
-  padding: 0.1rem 0.3rem;
-  opacity: 0.4;
-  transition: opacity 0.15s;
-  filter: grayscale(1);
+  font-size: 0.82rem;
 }
-.btn-delete-small:hover {
-  opacity: 1;
-  filter: none;
+.btn-delete-small:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: rgba(239,68,68,.1);
 }
+.btn-delete-small:disabled, .select-cell input:disabled { opacity:.35; cursor:not-allowed; }
 
 .btn-save-small {
   background: transparent;
@@ -647,7 +670,7 @@ onMounted(async () => {
 .btn-save-small:hover { opacity: 1; color: #e8a43a; }
 
 .action-cell {
-  width: 60px;
+  width: 90px;
   text-align: right;
   white-space: nowrap;
 }

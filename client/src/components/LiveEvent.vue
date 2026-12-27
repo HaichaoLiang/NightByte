@@ -5,6 +5,7 @@
 </template>
 
 <script setup>
+import { monologue, neutralNote } from '../../../games/werewolf/monologue.js'
 import { zh } from '../utils/zh'
 import { computed } from 'vue'
 
@@ -16,6 +17,7 @@ const ROLE_ICONS = {
 }
 
 const props = defineProps({
+  gameType: String,
   event: { type: Object, required: true },
   playerRoles: { type: Object, default: () => ({}) },
 })
@@ -102,7 +104,10 @@ const content = computed(() => {
       return `<span class="live-label">提名</span> ${pname(e.president)} 提名 ${pname(e.chancellor)}`
 
     case 'thought':
-      return `<span class="live-label live-thought">私下分析</span> ${pname(e.player)}: <span class="thought-text">${strip(e.message || e.thought)}</span>`
+      if (props.gameType !== 'werewolf') {
+        return `<span class="live-label live-thought">私下分析</span> ${pname(e.player)}: <span class="thought-text">${strip(e.message || e.thought)}</span>`
+      }
+      return `<span class="live-label live-thought">角色独白</span> ${pname(e.player)}: <span class="thought-text">${strip(monologue(e.thought || e.message) || neutralNote)}</span>`
 
     case 'discussion': {
       const stanceTag = e.stance ? ` <span class="stance-tag stance-${e.stance}">${esc(zh(e.stance))}</span>` : ''

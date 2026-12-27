@@ -477,11 +477,17 @@ export function listSavedGames() {
   }));
 }
 
-export function deleteGame(id) {
+export function deleteGames(ids) {
   const db = getDb();
-  db.prepare('DELETE FROM game_logs WHERE game_id = ?').run(id);
-  const result = db.prepare('DELETE FROM games WHERE id = ?').run(id);
-  return result.changes > 0;
+  const removeLogs = db.prepare('DELETE FROM game_logs WHERE game_id = ?');
+  const removeGame = db.prepare('DELETE FROM games WHERE id = ?');
+  return db.transaction(() => {
+    for (const id of ids) {
+      removeLogs.run(id);
+      if (!removeGame.run(id).changes) throw new Error('对局已不存在，请刷新列表。');
+    }
+    return ids.length;
+  })();
 }
 
 export function deleteUnfinishedGames() {

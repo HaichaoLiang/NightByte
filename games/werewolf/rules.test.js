@@ -1,3 +1,4 @@
+import { monologue } from './monologue.js'
 import { pauseGame, resumeGame } from '../../core/game-runner.js'
 import { outputLimit } from './prompts.js'
 import { stopGame, getGameControl } from '../../core/game-runner.js'
@@ -1040,6 +1041,7 @@ test('缺少心理活动时使用中性文案，不公开行动理由，保留�
     if (t.kind !== 'mayor_candidacy') return {action:'pass'}
     if (i===0) return {action:'pass',thought:'   ',message:'我不上警，先听听警上的发言。'}
     if (i===1) return {action:'run',thought:'先争取警徽。'}
+    if (i===2) return {action:'pass',thought:'不提供私下分析。',message:'我不上警。'}
     return {action:'pass'}
   })
   g.enableThoughts = true
@@ -1050,6 +1052,8 @@ test('缺少心理活动时使用中性文案，不公开行动理由，保留�
   assert.equal(notes[0].thought,'正在做决定。')
   assert.equal(notes[1].thought,'先争取警徽。')
   assert.equal(notes[2].thought,'正在做决定。')
+  assert.equal(notes[2].source,'neutral')
+  assert(!JSON.stringify(g.log).includes('不提供私下分析'))
   assert(!g.history.some(line=>line.includes('先听听警上')))
 })
 
@@ -1263,4 +1267,44 @@ test('SDK 深层错误可识别模型不存在，普通参数错误不会被熔�
   assert.equal(calls,4)
   assert.equal(g.winReason,'provider_error')
   assert.equal(g.providerError.status,400)
+})
+
+
+test('角色独白过滤中英文拒答，保留玩家正常的保密台词',()=>{
+  for (const note of [null, '', '  ', '不提供私下分析。', '抱歉，我不能分享我的内部推理。',
+    ' 无法提供 **思维链**。', '我无法回答。', 'I can’t provide private reasoning.']) {
+    assert.equal(monologue(note),'')
+  }
+  assert.equal(monologue(' 我不能透露身份，先听听他们怎么聊。 '),'我不能透露身份，先听听他们怎么聊。')
+})
+
+test('投票独白拒答时仍保留票型和正常投票理由', async ()=>{
+  const g=fixture(7,(_,i,t)=>t.kind==='vote'
+    ? {action:'vote',target:5,message:'投5号，发言矛盾',thought:'我无法提供私下分析。'}
+    : {action:'pass'})
+  g.enableThoughts=true
+  g.phase='day'
+  await step(g)
+  assert.equal(g.log.filter(e=>e.type==='vote').length,7)
+  const reason=g.log.find(e=>e.type==='vote_reason')
+  assert.equal(reason.privateNote,'')
+  assert.equal(reason.message,'投5号，发言矛盾')
+})
+
+test('独白提示面向观众，拒答不重试或丢失狼人行动',async t=>{
+  let calls=0,prompt
+  mockChat(t,(_,opts)=>{
+    calls++
+    prompt=JSON.parse(opts.body).messages.at(-1).content
+    return result(JSON.stringify({action:'kill',target:4,thought:'不提供私下分析。',message:'我建议首刀4号。'}))
+  })
+  const g=fixture(7,(game,i,task)=>i===0 && task.kind==='wolf'
+    ? requestDecision(game,i,task) : {action:'pass'})
+  g.enableThoughts=true
+  await step(g)
+  assert.equal(calls,1)
+  assert.match(prompt,/观众.*角色独白.*第一人称/)
+  assert(g.log.some(e=>e.type==='wolf_chat' && e.message==='我建议首刀4号。'))
+  assert.equal(g.log.find(e=>e.type==='thought').source,'neutral')
+  clearGameSessions(g.id)
 })
