@@ -1430,3 +1430,27 @@ test('同桌同系列按小版本区分，单独系列保留短名',()=>{
   const cast=assignCast(models.map(model=>({model,name:model})))
   assert.deepEqual(cast.map(p=>p.label),['SONNET 4.5','SONNET 4.6','OPUS'])
 })
+
+test('GLM 限流记录每次渠道错误，重试成功也可追查，录制跳过诊断帧', async t=>{
+  let calls=0
+  setKeyLookup(()=>({api_key:'test-key',base_url:'https://unit.invalid'}),()=> 'zhipu')
+  t.after(()=>setKeyLookup(null,null))
+  t.mock.method(globalThis,'fetch',async()=>{
+    if (++calls<=3) return Response.json({
+      error:{code:1302,message:'当前并发过高，请降低请求频率。'},
+    },{status:429,headers:{'retry-after':'0','x-request-id':'glm-'+calls}})
+    return result('{"action":"pass"}',4000,50)
+  })
+  const game=await runGame(ww,{playerCount:5,model:'glm-4.7-flash',tokenBudget:3500})
+  const failures=game.log.filter(e=>e.type==='provider_attempt_error')
+  assert.deepEqual(failures.map(e=>e.attempt),[1,2,1])
+  assert.deepEqual(failures.map(e=>e.requestId),['glm-1','glm-2','glm-3'])
+  assert.equal(failures[0].provider,'zhipu')
+  assert.equal(failures[0].retryAfter,'0')
+  assert.equal(failures[0].status,429)
+  const skipped=game.log.filter(e=>e.type==='model_pass')
+  assert.equal(skipped.length,1)
+  assert.equal(skipped[0].providerCode,'1302')
+  assert.equal(skipped[0].providerMessage,'当前并发过高，请降低请求频率。')
+  assert(!buildFrames(game.log).some(e=>e.type==='provider_attempt_error'))
+})

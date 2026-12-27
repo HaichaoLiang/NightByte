@@ -149,7 +149,7 @@ class Referee {
       const timeout = err.name === 'TimeoutError' || /timeout|timed out/i.test(err.message)
       const reason = timeout ? '请求超时' : err.correction || (err.status ? '服务商错误 '+err.status : '模型调用失败')
       const message = actor.name+' '+reason+'，本次跳过。'
-      this.emit('model_pass', {player:actor.name, model:actor.model, kind, reason, message})
+      this.emit('model_pass', {...err.providerDetail, player:actor.name, model:actor.model, kind, reason, message})
       reply = {action:'pass', modelFailed:true, muted:timeout && speechLimits.has(kind)}
     }
     await this.checkPause()

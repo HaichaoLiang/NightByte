@@ -207,6 +207,12 @@ const content = computed(() => {
 
     // Werewolf events
     case 'withdrawal':
+    case 'provider_attempt_error': {
+      const info = [e.time, e.player, e.provider+'/'+e.model, '第'+e.attempt+'次请求', 'HTTP '+e.status,
+        e.providerCode, e.providerMessage, e.retryAfter && 'Retry-After: '+e.retryAfter,
+        e.requestId && '请求 ID: '+e.requestId]
+      return '<span class="live-label">接口报错</span> '+esc(info.filter(Boolean).join(' · '))
+    }
     case 'provider_error':
     case 'model_pass':
     case 'explosion_expired':

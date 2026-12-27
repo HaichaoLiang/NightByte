@@ -91,6 +91,11 @@ export async function runGame(gamePlugin, options = {}) {
       onEvent(event);
     }
   };
+  control.onProviderFailure = detail => {
+    const event = { type:'provider_attempt_error', round:game.round, time:new Date().toISOString(), ...detail };
+    game.log.push(event);
+    onEvent(event);
+  };
   registerLimits(game.id, control);
   try {
     // Tag game with type for DB
@@ -156,7 +161,7 @@ export async function runGame(gamePlugin, options = {}) {
         if (err instanceof ProviderFailure) {
           const event = {
             type: 'provider_error', round: game.round, provider: err.provider,
-            model: err.model, status: err.status, message: err.message,
+            ...err.providerDetail, model: err.model, status: err.status, message: err.message,
           };
           game.providerError = event;
           game.log.push(event);

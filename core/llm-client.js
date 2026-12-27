@@ -323,6 +323,8 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
     const err = await response.text();
     const error = chatError(provider, response, err);
     error.status = response.status;
+    error.requestId = response.headers.get('x-request-id') || response.headers.get('request-id');
+    // Persist selected error fields only. Never serialize the response or headers.
     if (response.status === 403 && /concurren|rate[_ -]?limit|content[_ -]?(?:filter|policy|moderation)|safety|quota|并发|审核|限流|配额/i.test(err)) {
       error.transient = true;
     }
@@ -331,8 +333,13 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
       const data = JSON.parse(err);
       error.usage = data?.usage;
       error.code = data?.error?.code ?? data?.error?.type ?? data?.code;
-      error.providerMessage = data?.error?.message ?? data?.message;
-    } catch { /* HTML error page */ }
+      error.providerMessage = data?.error?.message ?? data?.message ?? data?.detail ??
+        (typeof data?.error === 'string' ? data.error : undefined);
+      error.requestId ||= data?.request_id ?? data?.error?.request_id;
+    } catch {
+      // Ignore proxy HTML and truncated JSON instead of saving raw bodies.
+      if (!/^\s*[<{\[]/.test(err)) error.providerMessage = err;
+    }
     throw error;
   }
 
@@ -371,10 +378,53 @@ function backoff(err) {
   return (Number.isFinite(ms) ? Math.max(0,ms) : 1000) + Math.floor(Math.random()*400);
 }
 
-function fatalStatus(error) {
-  // SDKs may wrap the original gateway payload several levels deep.
-  const details = [error, error.error, error.error?.error, error.response?.data,
+// SDKs may wrap the original gateway payload several levels deep.
+function errorSources(error) {
+  return [error, error.error, error.error?.error, error.response?.data,
     error.response?.data?.error, error.cause, error.cause?.error].filter(Boolean);
+}
+
+function providerDiagnostic(error, provider) {
+  const sources = errorSources(error);
+  const status = sources.flatMap(d=>[d.status,d.statusCode,d.response?.status,d.code])
+    .map(Number).find(n=>n>=400 && n<=599);
+  if (!status) return;
+  const headers = error.headers || error.response?.headers;
+  const header = name => headers?.get?.(name) ?? headers?.[name];
+  let key;
+  try { key = getApiKey(provider); } catch { return {status}; }
+  function safe(value, size = 500) {
+    if (!['string','number'].includes(typeof value)) return;
+    let text = String(value);
+    if (key) text = text.replaceAll(key, '[已隐藏]');
+    return text
+      .replace(/(?:bearer|basic)\s+\S+|\bsk-[\w-]+/gi, '[已隐藏]')
+      .replace(/(?:api[_-]?key|access_token|authorization|secret|password)\s*["']?\s*[:=]\s*["']?[^\s"',&]+/gi, '[已隐藏]')
+      .replace(/[\x00-\x1f]+/g,' ').trim().slice(0,size) || undefined;
+  }
+  // Gemini can return a JSON envelope inside the SDK error message.
+  const wrapped = !error.providerMessage && error.message?.match?.(/\{[\s\S]*\}/)?.[0];
+  if (wrapped) {
+    try {
+      const data = JSON.parse(wrapped);
+      sources.push(data.error || data);
+    } catch { /* Keep the structured SDK fields. */ }
+  }
+  const detail = sources.slice(1).reverse().find(d=>d?.message || d?.code || d?.type);
+  const code = detail?.code ?? detail?.status ?? error.code ?? detail?.type ?? error.type;
+  const message = error.providerMessage ?? detail?.message ??
+    (!error.message?.startsWith(provider+' API error') ? error.message : undefined);
+  return {
+    status,
+    providerCode: safe(code,100),
+    providerMessage: safe(message),
+    requestId: safe(error.requestId ?? error.request_id ?? header('x-request-id') ?? header('request-id') ?? detail?.request_id,128),
+    retryAfter: safe(header('retry-after'),80),
+  };
+}
+
+function fatalStatus(error) {
+  const details = errorSources(error);
   const description = details.flatMap(d => [d.code,d.type,d.message,d.providerMessage,
     typeof d === 'string' ? d : '']).join(' ');
   const code = details.flatMap(d => [d.status,d.statusCode,d.response?.status,d.code])
@@ -483,6 +533,13 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
       // A paused decision restarts with the same prompt and retry allowance.
       if (pause?.aborted) continue;
       if (control && err instanceof FatalLLMError) throw new ProviderFailure(provider, model, 0);
+      if (control?.onProviderFailure && !accounted) {
+        const detail = providerDiagnostic(err, provider);
+        if (detail) {
+          err.providerDetail = detail;
+          control.onProviderFailure({provider, model, player:playerName, attempt:attempt+1, ...detail});
+        }
+      }
       const status = fatalStatus(err);
       const failures = status && control ? (control.failures.get(provider) || 0) + 1 : 0;
       if (failures) control.failures.set(provider, failures);
@@ -497,7 +554,11 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
           record(usage, '', 0, failures < 2);
         }
       }
-      if (failures >= 2) throw new ProviderFailure(provider, model, status);
+      if (failures >= 2) {
+        const failure = new ProviderFailure(provider, model, status);
+        failure.providerDetail = err.providerDetail;
+        throw failure;
+      }
       if (attempt >= Math.min(1,retries) || (!control && status !== 403 && isFatalError(err))) throw err;
       attempt++;
       if (err.correction) {
@@ -505,7 +566,7 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
         messages = [...messages.slice(0,-1), {...last, content:last.content+'\n上次输出错误：'+err.correction+'。请纠正，只输出合法 JSON。'}];
       } else if (!deadline.aborted && ![400,401,404,422].includes(status)) {
         const ms = backoff(err);
-        if (ms > 90000) throw new Error('服务商要求等待超过90秒，本次跳过。');
+        if (ms > 90000) throw Object.assign(new Error('服务商要求等待超过90秒，本次跳过。'), {providerDetail:err.providerDetail});
         const waitSignal = pause ? AbortSignal.any([external,pause].filter(Boolean)) : external;
         try {
           await delay(ms, undefined, {signal:waitSignal});

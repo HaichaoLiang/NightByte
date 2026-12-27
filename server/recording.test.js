@@ -90,7 +90,10 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
     assert.equal(url,'https://mock.invalid/v1/chat/completions')
     calls++
-    if (broken) return Response.json({error:{message:'secret body'}},{status:401})
+    if (broken) return Response.json({
+      error:{code:'invalid_auth',message:'密钥无效 mock-key Authorization: Bearer sk-invalid'},
+      request_id:'request-test', extra:'never store the body',
+    },{status:401})
     if(calls===1) return Response.json({
       choices:[{message:{content:'我决定空刀。{"action":"pass","target":5}'}}],
       usage:{prompt_tokens:14, completion_tokens:15},
@@ -200,6 +203,12 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   assert.equal(detail.status,401)
   assert(detail.message.includes('mockstudio') && detail.message.includes('kimi-k3'))
   assert(!detail.message.includes('secret body'))
+  const attempts=getGameLogs(failure).filter(e=>e.type==='provider_attempt_error')
+  assert.deepEqual(attempts.map(e=>e.attempt),[1,2])
+  assert.equal(detail.providerCode,'invalid_auth')
+  assert.equal(detail.requestId,'request-test')
+  assert(detail.providerMessage.includes('密钥无效'))
+  assert(!/mock-key|sk-invalid|never store the body/.test(JSON.stringify(getGameLogs(failure))))
 
   const ids=[unsaved,failure]
   assert.equal((await bulkDelete([unsaved,'unknown-id'])).status,404)
