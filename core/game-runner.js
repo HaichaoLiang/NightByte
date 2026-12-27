@@ -13,13 +13,18 @@ const gameControls = new Map();
 
 export function pauseGame(gameId) {
   const ctrl = gameControls.get(gameId);
-  if (ctrl && !ctrl.stopped) ctrl.paused = true;
+  if (!ctrl || ctrl.stopped || ctrl.paused) return;
+  ctrl.paused = true;
+  ctrl.pauseController.abort();
+  ctrl.broadcast('game_paused');
 }
 
 export function resumeGame(gameId) {
   const ctrl = gameControls.get(gameId);
-  if (ctrl && ctrl.paused) {
+  if (ctrl && ctrl.paused && !ctrl.stopped) {
+    ctrl.pauseController = new AbortController();
     ctrl.paused = false;
+    ctrl.broadcast('game_resumed');
     if (ctrl.resumeResolve) { ctrl.resumeResolve(); ctrl.resumeResolve = null; ctrl.resumePromise = null; }
   }
 }
@@ -54,6 +59,8 @@ export async function runGame(gamePlugin, options = {}) {
 
   const control = {
     paused: false, stopped: false, resumeResolve: null,
+    pauseController: new AbortController(),
+    broadcast: type => onEvent({ type, round:game.round }),
     controller: new AbortController(), onStop: options.onStop,
   };
   control.failures = new Map();
@@ -114,10 +121,8 @@ export async function runGame(gamePlugin, options = {}) {
 
       // Check pause: wait until resumed
       if (control.paused) {
-        onEvent({ type: 'game_paused', round: game.round });
         await control.waitForResume();
         if (control.stopped) { gamePlugin.forceEnd(game, 'stopped_by_user'); break; }
-        onEvent({ type: 'game_resumed', round: game.round });
       }
 
       try {
@@ -142,10 +147,8 @@ export async function runGame(gamePlugin, options = {}) {
           async checkPause() {
             if (control.stopped) throw new Error('GAME_STOPPED');
             if (control.paused) {
-              onEvent({ type: 'game_paused', round: game.round });
               await control.waitForResume();
               if (control.stopped) throw new Error('GAME_STOPPED');
-              onEvent({ type: 'game_resumed', round: game.round });
             }
           },
         });

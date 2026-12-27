@@ -40,25 +40,19 @@ ${game.electMayor ? '首夜结算前竞选警长，竞选者全部发言后统�
 }
 
 function parse(text) {
-  // Ignore prose and code fences. Braces inside escaped JSON strings do not
-  // end the response. Only the first complete object can determine an action.
   const raw = String(text)
-  let start = -1, depth = 0, quoted = false
-  for (let i = 0; i < raw.length; i++) {
-    const c = raw[i]
-    if (!depth && c !== '{') continue
-    if (quoted && c === '\\') { i++; continue }
-    if (c === '"') quoted = !quoted
-    if (quoted) continue
-    if (c === '{') {
-      if (!depth) start = i
-      depth++
+  // Restart at each opening brace if a malformed prefix swallowed the reply.
+  for (let start = raw.indexOf('{'); start >= 0; start = raw.indexOf('{', start + 1)) {
+    let depth = 0, quoted = false
+    for (let i = start; i < raw.length; i++) {
+      const c = raw[i]
+      if (quoted && c === '\\') { i++; continue }
+      if (c === '"') quoted = !quoted
+      if (quoted) continue
+      if (c === '{') depth++
+      if (c !== '}' || --depth !== 0) continue
+      try { return JSON.parse(raw.slice(start,i+1)) } catch { break }
     }
-    if (c !== '}') continue
-    if (--depth !== 0) continue
-    try {
-      return JSON.parse(raw.slice(start,i+1))
-    } catch { /* A brace-delimited aside can precede the JSON object. */ }
   }
   invalid('上次输出无法解析，请只输出 JSON 对象')
 }
@@ -83,7 +77,11 @@ function validateReply(text, task) {
   // Only target-bearing actions can select a player. Gateways often echo
   // unrelated seat numbers when saving, speaking, passing or exploding.
   if (!aimed.has(action)) reply.target = 0
-  if (reply.cancelPlan === true && task.canPlan) reply.explodeAfter = 0
+  if (!task.canPlan) {
+    delete reply.explodeAfter
+    delete reply.cancelPlan
+  }
+  if (reply.cancelPlan === true) reply.explodeAfter = 0
   if (reply.explodeAfter != null && !/^\d+$/.test(String(reply.explodeAfter))) {
     invalid('explodeAfter 只能填座号或 0')
   }
@@ -107,21 +105,22 @@ export async function decide(game, i, task) {
   task = {...task, aliveSeats:game.players.flatMap((p,j)=>p.alive ? [j+1] : [])}
   const history = game.history.slice(player.seen)
   const plannedTarget = game.interrupts?.get(i)
+  const cancelAction = ['speak','cancel','pass'].find(a => task.actions.includes(a)) ?? task.actions[0]
   const prompt = [
     '第' + game.round + '轮。座号从1开始。' + game.players.map((p,j) => (j+1)+'号 '+p.name+(p.alive?'':'（出局）')+(game.mayor===j?'（警长）':'')).join('，'),
     ...history, ...player.inbox.map(t => '【仅你可见】' + t),
     task.prompt,
     task.actions.some(action => aimed.has(action)) ? '涉及目标的动作必须带合法 target。禁止把理由或私下分析放进 action 或 target。' : '',
     speakingRules(task.kind),
-    game.enableThoughts ? `thought 只写私下判断和下一步计划，不要复述场面，不写流水账。严格限制在 ${thoughtLimit} 字内（含标点），不要超限，勿在 message 中泄露。` : '',
+    game.enableThoughts ? `thought 必填，不能省略或留空，即使不上警、弃票、过麦也要给出理由。只写私下判断和下一步计划，不要复述场面，不写流水账。严格限制在 ${thoughtLimit} 字内（含标点），不要超限，勿在 message 中泄露。` : '',
     'action 可选：' + task.actions.join(' / ') + '。target 填座号，合法编号：' + task.targets.map(t => t+1).join('、') + '。不选填 0。',
     task.interrupt ? '你可改用 explode 立即自爆。' : '',
     task.canPlan && plannedTarget != null ? '你现有的自爆计划：等'+(plannedTarget+1)+'号发言后自爆。' : '',
     task.canPlan ? 'explodeAfter 填指定座号，等其下一次公开发言结束时自爆。填 0 表示不新增计划，原计划仍有效。平票加赛（PK）时也可取消，取消在本次发言结束前生效。' : '',
     task.canPlan ? '取消示例：'+JSON.stringify({
-      action:task.actions.includes('speak')?'speak':task.actions.includes('cancel')?'cancel':'pass',
+      action:cancelAction,
       message:task.actions.includes('speak')?'我来表水。':'',
-      target:0,explodeAfter:0,cancelPlan:true
+      target:aimed.has(cancelAction) ? task.targets[0]+1 : 0, explodeAfter:0, cancelPlan:true
     }) : '',
     '格式：{"action":"动作","target":0,"message":"当前发言或理由"' +
       (game.enableThoughts ? ',"thought":"私下判断和下一步计划"' : '') +

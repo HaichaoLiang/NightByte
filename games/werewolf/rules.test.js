@@ -13,9 +13,9 @@ import assert from 'node:assert/strict'
 import test from "node:test"
 
 test('狼人杀按人数设置单局默认预算', () => {
-  assert.equal(ww.defaultTokenBudget(), 1_000_000)
-  for (const count of [5, 6, 7]) assert.equal(ww.defaultTokenBudget(count), 1_000_000)
-  for (const count of [8, 9, 10, 11, 12]) assert.equal(ww.defaultTokenBudget(count), 3_000_000)
+  assert.equal(ww.defaultTokenBudget(), 2_000_000)
+  assert.deepEqual([5,6,7,8,9,10,11,12].map(ww.defaultTokenBudget),
+    [1,1,2,3,4,4,4,4].map(n => n * 1_000_000))
 })
 
 test('狼人杀默认保留最近 5 轮，支持手动覆盖', () => {
@@ -380,7 +380,9 @@ test('四种公开发言与心理活动分别截断，公开记录不泄露私�
       assert(g.history.some(line=>line.includes(e.message)))
     }
   }
-  const notes = g.log.filter(e=>e.type==='thought')
+  const notes = g.log.filter(e=>e.type==='thought' && e.source==='thought')
+  const speeches = g.log.filter(e=>Object.hasOwn(caps,e.type))
+  assert.equal(notes.length,speeches.length)
   assert(notes.length > 0)
   assert(notes.every(e=>e.thought==='疑'.repeat(149)+'🕵'))
   assert(!g.history.some(line=>/疑|多余文字|私密内容|超长/.test(line)))
@@ -890,7 +892,7 @@ test('配置错误按渠道累计，第二次立即熔断，事件带渠道和�
     assert.equal(g.winReason,'provider_error')
     assert.equal(calls,2)
     assert.equal(g.tokenUsage.calls,2)
-    assert(g.tokenUsage.input>0 && g.tokenUsage.estimated)
+    assert.equal(g.tokenUsage.input,0)
     const event=events.find(e=>e.type==='provider_error')
     assert.equal(event.status,status)
     assert(event.message.includes('bad-route')&&event.message.includes('openai'))
@@ -1011,4 +1013,142 @@ test('暂停时停止可以解除卡住的重试，防止下一次请求发送',
   stopGame(id)
   assert.equal((await done).winReason,'stopped_by_user')
   assert.equal(n,1)
+})
+
+
+test('首夜中毒的狼警选自爆：只结算一次，其他死者照常留遗言',async () => {
+  const g = fixture(8,(_,i,task) => {
+    if (task.kind === 'mayor_candidacy' && i === 0) return {action:'explode'}
+    if (task.kind === 'last_words') return {action:'speak',message:'我走了。'}
+    return {action:'pass'}
+  })
+  g.pending = [{index:0,cause:'poison'},{index:7,cause:'wolf'}]
+  g.phase = 'day'
+  await step(g)
+  assert.equal(g.log.filter(e=>e.type==='explosion').length,1)
+  assert.deepEqual(g.log.find(e=>e.type==='dawn').deaths,[{name:g.players[7].name}])
+  assert.deepEqual(g.log.filter(e=>e.type==='last_words').map(e=>e.player),[g.players[7].name])
+  assert(!g.players[0].alive && !g.players[7].alive)
+})
+
+test('上警表态缺少心理活动时展示私下理由或真实选择，保留原有心理活动',async () => {
+  const g = fixture(8,(_,i,t) => {
+    if (t.kind !== 'mayor_candidacy') return {action:'pass'}
+    if (i===0) return {action:'pass',thought:'   ',message:'我不上警，先听听警上的发言。'}
+    if (i===1) return {action:'run',thought:'先争取警徽。'}
+    return {action:'pass'}
+  })
+  g.enableThoughts = true
+  g.phase = 'day'
+  await step(g)
+  const notes = g.log.filter(e=>e.type==='thought').slice(0,8)
+  assert.equal(notes.length,8)
+  assert.equal(notes[0].thought,'行动理由：我不上警，先听听警上的发言。')
+  assert.equal(notes[1].thought,'先争取警徽。')
+  assert.equal(notes[2].thought,'选择不上警')
+  assert(!g.history.some(line=>line.includes('先听听警上')))
+})
+
+test('狼警长可按方向示例取消计划，非计划阶段忽略回显，散文残缺仍能恢复 JSON',async t=>{
+  const g = fixture(8)
+  let calls = 0
+  mockChat(t,(_,opts)=>{
+    const prompt = JSON.parse(opts.body).messages.at(-1).content
+    if (++calls === 1) {
+      const example = prompt.split('取消示例：')[1].split('\n')[0]
+      assert.equal(JSON.parse(example).action,'left')
+      return result('前文{ "未闭合 '+example)
+    }
+    return result('分析{没写完 {"action":"pass","explodeAfter":"旧计划","cancelPlan":true}')
+  })
+  const direction = await requestDecision(g,0,{kind:'direction',actions:['left','right'],targets:[],canPlan:true})
+  assert.equal(direction.action,'left')
+  assert.equal(direction.cancelPlan,true)
+  const vote = await requestDecision(g,0,{kind:'vote',actions:['vote','pass'],targets:[1],canPlan:false})
+  assert.equal(vote.action,'pass')
+  assert.equal(vote.explodeAfter,undefined)
+  assert.equal(vote.cancelPlan,undefined)
+  assert.equal(calls,2)
+  clearGameSessions(g.id)
+})
+
+test('401 与临时网关错误交替仍熔断，第二次致命错误优先于预算',async t=>{
+  const codes = [401,500,401]
+  mockChat(t,()=>Response.json(codes.length===1 ? {usage:{prompt_tokens:50000}} : {},
+    {status:codes.shift(),headers:{'retry-after':'0'}}))
+  const g = await runGame(ww,{playerCount:5,tokenBudget:30000})
+  assert.equal(g.winReason,'provider_error')
+  assert.equal(g.tokenUsage.calls,3)
+  assert(g.tokenUsage.input>=50000)
+  assert(!g.log.some(e=>e.type==='budget_exceeded'))
+})
+
+test('400 和 422 的 model_not_found 触发熔断，拒绝请求不估扣输入',async t=>{
+  for (const status of [400,422]) {
+    mockChat(t,()=>Response.json({error:{code:'model_not_found'}},{status}))
+    const g=await runGame(ww,{playerCount:5,tokenBudget:1})
+    assert.equal(g.winReason,'provider_error')
+    assert.equal(g.providerError.status,status)
+    assert.equal(g.tokenUsage.input,0)
+    assert.equal(g.tokenUsage.calls,2)
+    t.mock.restoreAll()
+  }
+})
+
+test('未配置密钥不发送、不扣预算，单独提示配置问题',async t=>{
+  setKeyLookup(()=>null,()=> 'empty-test-channel')
+  t.after(()=>setKeyLookup(null,null))
+  let calls=0
+  t.mock.method(globalThis,'fetch',async()=>{ calls++; throw Error('unexpected') })
+  const g=await runGame(ww,{playerCount:5,tokenBudget:1})
+  assert.equal(calls,0)
+  assert.equal(g.tokenUsage.calls,0)
+  assert.equal(g.winReason,'provider_error')
+  assert.match(g.providerError.message,/未配置密钥/)
+  assert(!g.providerError.message.includes('401'))
+})
+
+test('暂停取消在途调用，忽略迟到用量，恢复后原样重发且只记一次',async t=>{
+  let id, signal, finish, notify
+  const calls=[],events=[]
+  const started = new Promise(resolve=>notify=resolve)
+  mockChat(t,(_,opts)=>{
+    calls.push(opts.body)
+    if (calls.length===1) {
+      signal = opts.signal
+      notify()
+      return new Promise(resolve=>finish=resolve)
+    }
+    return result('{"action":"pass"}',20,5)
+  })
+  const running=runGame(ww,{playerCount:5,tokenBudget:25,onGameRef:g=>{id=g.id},onEvent:e=>events.push(e)})
+  await started
+  pauseGame(id)
+  pauseGame(id)
+  assert(signal.aborted)
+  finish(result('{"action":"pass"}',50000,10))
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls.length,1)
+  assert.equal(events.at(-1).type,'game_paused')
+  resumeGame(id)
+  const g = await running
+  assert.deepEqual(calls,[calls[0],calls[0]])
+  assert.equal(g.tokenUsage.calls,1)
+  assert.equal(g.tokenUsage.input,20)
+  assert.equal(g.winReason,'token_budget')
+  assert.deepEqual(events.filter(e=>/^game_(paused|resumed)$/.test(e.type)).map(e=>e.type),['game_paused','game_resumed'])
+})
+
+
+test('同渠道穿插限流、非法 JSON 后仍保留致命计数',async t=>{
+  let calls=0
+  mockChat(t,()=>{
+    calls++
+    if (calls===2) return Response.json({}, {status:429,headers:{'retry-after':'0'}})
+    if (calls===3) return result('未按格式回答')
+    return Response.json({usage:{}},{status:401})
+  })
+  const g=await runGame(ww,{playerCount:5})
+  assert.equal(calls,4)
+  assert.equal(g.winReason,'provider_error')
 })

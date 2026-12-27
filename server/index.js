@@ -411,9 +411,8 @@ api.post('/games/run', async (req, res) => {
     emitter.emit('done', doneData);
 
     // Clean up after 5 minutes (let late joiners catch up)
-    if (!activeGame.stopped) {
-      setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
-    }
+    if (activeGame.stopped) activeGames.delete(game.id)
+    else setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
   }).catch(err => {
     clearInterval(saveInterval);
     if (gameRef) db.saveGame(gameRef);
@@ -553,9 +552,8 @@ api.post('/games/battle', async (req, res) => {
       activeGame.finished = true;
       activeGame.doneData = doneData;
       emitter.emit('done', doneData);
-      if (!activeGame.stopped) {
-        setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
-      }
+      if (activeGame.stopped) activeGames.delete(game.id)
+      else setTimeout(() => activeGames.delete(game.id), 5 * 60 * 1000).unref();
     }).catch(err => {
       clearInterval(saveInterval);
       if (gameRef) db.saveGame(gameRef);

@@ -83,6 +83,11 @@ export function getCurrentPhase(game) {
   return { name, execute: (g, context) => new Referee(g, context)[name]() }
 }
 
+const actionNames = {
+  pass:'跳过', run:'上警', stay:'继续竞选', withdraw:'退水', left:'警左', right:'警右',
+  kill:'袭击', save:'使用解药', poison:'使用毒药', inspect:'查验', guard:'守护', shoot:'开枪',
+  give:'移交警徽', destroy:'撕毁警徽', vote:'投票', speak:'发言', explode:'自爆', cancel:'取消计划', keep:'保留计划',
+}
 const textOf = value => typeof value === 'string' ? value.trim() : ''
 const everyone = g => engine.getAliveIndices(g)
 const wolves = g => everyone(g).filter(i => engine.isWolf(g.players[i].role))
@@ -145,17 +150,27 @@ class Referee {
       const reason = timeout ? '请求超时' : err.correction || (err.status ? '服务商错误 '+err.status : '模型调用失败')
       const message = actor.name+' '+reason+'，本次跳过。'
       this.emit('model_pass', {player:actor.name, model:actor.model, kind, reason, message})
-      reply = {action:'pass', muted:timeout && speechLimits.has(kind)}
+      reply = {action:'pass', modelFailed:true, muted:timeout && speechLimits.has(kind)}
     }
     await this.checkPause()
-    if (g.enableThoughts && textOf(reply.thought)) this.emit('thought', {player:actor.name, thought:clip(textOf(reply.thought),thoughtLimit)})
+    const action = textOf(reply.action).toLowerCase()
+    if (g.enableThoughts && action && !reply.modelFailed) {
+      const thought = textOf(reply.thought)
+      const reason = !speechLimits.has(kind) && textOf(reply.message)
+      const choice = kind === 'mayor_candidacy' && action === 'pass'
+        ? '选择不上警' : '本次选择：' + (actionNames[action] || action)
+      const note = thought || (reason ? '行动理由：' + reason : choice)
+      this.emit('thought', {
+        player:actor.name, thought:clip(note,thoughtLimit),
+        source:thought ? 'thought' : reason ? 'reason' : 'action',
+      })
+    }
     if (reply.muted) {
       const message = actor.name+' 发言超时，本次禁言。'
       this.emit('muted',{player:actor.name,message},message)
       return { action:'pass', target:null, message:'', muted:true }
     }
     const target = Number(reply.target) - 1
-    const action = textOf(reply.action).toLowerCase()
     const after = Number(reply.explodeAfter) - 1
     const cancelling = reply.cancelPlan === true || (kind === 'pk_plan' && action === 'cancel')
     if (canPlan && this.interrupts.has(i) && cancelling) {
@@ -443,11 +458,17 @@ class Referee {
 
   async dawn(additional = []) {
     const g = this.g
-    const deaths = g.pending.filter(d => g.players[d.index].alive)
+    // An exploding candidate is already announced. Suppress their night
+    // death and its skills, while preserving all other first-night victims.
+    const victims = new Map()
+    for (const death of [...additional, ...g.pending]) {
+      if (g.players[death.index].alive && !victims.has(death.index)) victims.set(death.index, death)
+    }
+    const deaths = [...victims.values()].filter(d => d.cause !== 'explode')
     g.pending = deaths
     const names = deaths.map(d => ({name:this.name(d.index)}))
     this.emit('dawn',{deaths:names},names.length ? '昨夜出局：'+names.map(d => d.name).join('、') : '平安夜')
-    await this.resolveDeaths([...additional,...deaths])
+    await this.resolveDeaths([...victims.values()])
     g.pending = []
   }
 

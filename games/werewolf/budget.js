@@ -1,5 +1,5 @@
 export const defaultHistoryRounds = 5
 
 export function defaultTokenBudget(playerCount = 7) {
-  return playerCount >= 8 ? 3_000_000 : 1_000_000
+  return Math.min(4, Math.max(1, playerCount - 5)) * 1_000_000
 }

@@ -75,7 +75,7 @@
           <div class="form-group">
             <label for="budget">单局 Token 预算</label>
             <input id="budget" type="number" min="1" step="1" v-model.number="tokenBudget" />
-            <small>短局（5–7 人）默认 100 万，长局（8–12 人）默认 300 万。</small>
+            <small>默认预算为 5–6 人 100 万、7 人 200 万、8 人 300 万、9–12 人 400 万。</small>
             <button v-if="customBudget !== null" type="button" @click="customBudget = null">恢复默认（{{ suggestedBudget / 10000 }} 万）</button>
             <small>用到 80% 时提醒，达到上限后结束本局。最后一次请求可能超出预算。</small>
           </div>

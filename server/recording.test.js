@@ -71,6 +71,13 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
     assert(data.includes(match))
   }
   await readUntil('game_start')
+  const initialSignal = pending
+  assert.equal((await api(route+'/pause','POST')).status,200)
+  await readUntil('game_paused')
+  assert(initialSignal.aborted)
+  assert.equal((await api(route+'/resume','POST')).status,200)
+  await readUntil('game_resumed')
+  assert.notEqual(initialSignal,pending)
   pulse()
   await readUntil(': heartbeat')
   assert.equal((await api(route+'/stop','POST')).status,200)

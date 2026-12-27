@@ -3,7 +3,10 @@ import { computed, ref, watch, onUnmounted, onMounted } from 'vue'
 import { zh } from '../utils/zh'
 
 const props = defineProps({ events: Array, players: Array, live: Boolean })
-const providerFailure = computed(() => props.events?.find(e => e.type === 'provider_error'))
+const providerFailure = computed(() => {
+  const visible = props.live ? props.events : frames.value.slice(0, cursor.value + 1)
+  return visible?.find(event => event.type === 'provider_error')
+})
 const budgetNotice = computed(() => {
   const events = props.events || []
   const latest = props.live ? events.at(-1) : frames.value[cursor.value]

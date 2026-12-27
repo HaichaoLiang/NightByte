@@ -327,7 +327,11 @@ async function callOpenAISession({ provider, model, systemPrompt, messages, maxT
       error.transient = true;
     }
     error.headers = response.headers;
-    try { error.usage = JSON.parse(err)?.usage; } catch { /* HTML error page */ }
+    try {
+      const data = JSON.parse(err);
+      error.usage = data?.usage;
+      error.code = data?.error?.code ?? data?.error?.type ?? data?.code;
+    } catch { /* HTML error page */ }
     throw error;
   }
 
@@ -371,6 +375,9 @@ function fatalStatus(error) {
     error.error?.code ?? error.message?.match(/\b(401|403|404)\b/)?.[1]);
   if (code === 403 && (error.transient || /concurren|rate[_ -]?limit|content[_ -]?filter|safety|并发|审核|限流/i.test(error.message))) return 0;
   if ([401,403,404].includes(code)) return code;
+  if ([400,422].includes(code) && /model[_ -]?not[_ -]?found|InvalidEndpointOrModel/i.test(
+    [error.code,error.error?.code,error.error?.type,error.message].join(' ')
+  )) return code;
   if (code >= 400 && code <= 599) return 0;
   if (/model_not_found|not_found_error|InvalidEndpointOrModel/i.test(error.message)) return 404;
   if (error instanceof FatalLLMError || isFatalError(error)) return 401;
@@ -421,20 +428,21 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
     model = resolved.model_id;
   }
   const provider = resolved?.provider_id || resolved || getProviderForModel(model);
-  const record = (usage, text, hiddenLength) => {
+  const record = (usage, text, hiddenLength, checkBudget = true) => {
     const inputChars = messages.reduce((n,m)=>n+m.content.length, systemPrompt.length);
     const counted = meter(usage, inputChars, text, hiddenLength);
     if (session) trackSessionTokens(session, counted);
     trackTokens(gameId, counted);
     const totals = getTokenUsage(gameId);
-    if (!external?.aborted) control?.account(totals.totalSent + totals.output, !!totals.estimated);
+    if (checkBudget && !external?.aborted) control?.account(totals.totalSent + totals.output, !!totals.estimated);
   };
   const convId = gameId + ':' + (playerKey || playerName);
-  for (let attempt = 0; ; attempt++) {
+  for (let attempt = 0; ; ) {
     if (control?.paused) await control.waitForResume();
     external?.throwIfAborted();
     const deadline = AbortSignal.timeout(90_000);
-    const attemptSignal = external ? AbortSignal.any([external,deadline]) : deadline;
+    const pause = control?.pauseController.signal;
+    const attemptSignal = AbortSignal.any([external, pause, deadline].filter(Boolean));
     const params = {signal:attemptSignal, model, provider, systemPrompt, messages, maxTokens, convId, playerName};
     let accounted = false;
     let result;
@@ -444,7 +452,7 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
         if (provider === 'google') return callGeminiSession(params);
         return callOpenAISession(params);
       });
-      control?.failures.delete(provider);
+      attemptSignal.throwIfAborted();
       // Bill each returned attempt once, including empty and malformed replies.
       accounted = true;
       let text;
@@ -460,29 +468,36 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
         throw error;
       }
       const parsed = parseResponse(text);
+      control?.failures.delete(provider);
       if (session) addAssistantMessage(session, text);
       return parsed;
     } catch (err) {
       if (err instanceof BudgetExceeded || err instanceof ProviderFailure) throw err;
-      if (!accounted) {
-        // A cancelled request may already have reached the gateway. Record
-        // the attempt, without allowing a budget exception to mask user stop.
-        record(err.usage ?? err.error?.usage, '', 0);
-      }
       external?.throwIfAborted();
+      // A paused decision restarts with the same prompt and retry allowance.
+      if (pause?.aborted) continue;
+      if (control && err instanceof FatalLLMError) throw new ProviderFailure(provider, model, 0);
       const status = fatalStatus(err);
-      if (control && status) {
-        const failures = (control.failures.get(provider) || 0) + 1;
-        control.failures.set(provider, failures);
-        if (failures >= 2) throw new ProviderFailure(provider, model, status);
-      } else if (control) {
-        control.failures.delete(provider);
+      const failures = status && control ? (control.failures.get(provider) || 0) + 1 : 0;
+      if (failures) control.failures.set(provider, failures);
+      if (!accounted && !(err instanceof FatalLLMError)) {
+        const usage = err.usage ?? err.error?.usage;
+        const reported = usage && (usage.total_tokens || usage.input_tokens || usage.prompt_tokens ||
+          usage.output_tokens || usage.completion_tokens || usage.cache_read_input_tokens || usage.cache_creation_input_tokens);
+        if (status && !reported) {
+          // Gateway rejection: count the HTTP call, with no inferred model work.
+          trackTokens(gameId, {});
+        } else {
+          record(usage, '', 0, failures < 2);
+        }
       }
+      if (failures >= 2) throw new ProviderFailure(provider, model, status);
       if (attempt >= Math.min(1,retries) || (!control && status !== 403 && isFatalError(err))) throw err;
+      attempt++;
       if (err.correction) {
         const last = messages.at(-1);
         messages = [...messages.slice(0,-1), {...last, content:last.content+'\n上次输出错误：'+err.correction+'。请纠正，只输出合法 JSON。'}];
-      } else if (!deadline.aborted && ![401,404].includes(status)) {
+      } else if (!deadline.aborted && ![400,401,404,422].includes(status)) {
         const ms = backoff(err);
         if (ms > 90000) throw new Error('服务商要求等待超过90秒，本次跳过。');
         await delay(ms, undefined, {signal:external});
