@@ -23,7 +23,6 @@ const playing = ref(true)
 const introSeconds = ref(3)
 const speed = ref(1)
 const clean = ref(false)
-const recording = ref(false)
 const technical = new Set(['game_paused','game_resumed','budget_warning','budget_exceeded','provider_error','error','model_pass'])
 const allFrames = computed(() => buildFrames(props.events || []))
 const frames = computed(() => clean.value ? allFrames.value.filter(e=>!technical.has(e.type)) : allFrames.value)
@@ -234,11 +233,11 @@ watch(recordingId, () => {
   clearInterval(clock)
   clearPlayback()
   clearError()
+  pendingCoverError = null
   countdown.value=0
   exporting.value=false
   following.value=false
   clean.value=false
-  recording.value=false
   vertical.value=false
   playing.value=true
   speed.value=1
@@ -267,8 +266,11 @@ function leaveRecording() {
   if (exporting.value) return
   clearInterval(clock)
   countdown.value=0
-  recording.value=false
   setClean(false)
+  if (pendingCoverError) {
+    showError(pendingCoverError)
+    pendingCoverError = null
+  }
 }
 function enterClean() {
   if (exporting.value) return
@@ -283,7 +285,6 @@ function record(portrait) {
   seek(0)
   clearPlayback()
   remaining=frameDuration()
-  recording.value=true
   enterClean()
   countdown.value=3
   clearInterval(clock)
@@ -295,6 +296,12 @@ function record(portrait) {
   },1000)
 }
 let errorTimer
+let pendingCoverError = null
+function showError(message) {
+  clearError()
+  exportError.value = message
+  errorTimer = setTimeout(clearError, 3500)
+}
 let disposed=false
 function clearError() {
   clearTimeout(errorTimer)
@@ -313,9 +320,12 @@ async function cover() {
     await nextTick()
     if (!disposed && id===recordingId.value) await exportCover(screen.value,portrait,title)
   } catch (err) {
-    if (!disposed && id===recordingId.value && !clean.value) {
-      exportError.value='封面导出失败，请重试。'
-      errorTimer=setTimeout(clearError,3500)
+    if (!disposed && id===recordingId.value) {
+      if (clean.value) {
+        pendingCoverError = '对局 ' + (id || '未知') + ' · ' + new Date().toLocaleString('zh-CN', {hour12:false}) + ' 封面导出失败，请重试。'
+      } else {
+        showError('封面导出失败，请重试。')
+      }
     }
     console.error(err)
   } finally {
@@ -458,7 +468,7 @@ function play() {
 </script>
 
 <template>
-  <section ref="stage" class="forest" tabindex="-1" :class="{vertical,clean,recording}">
+  <section ref="stage" class="forest" tabindex="-1" :class="{vertical,clean}">
     <header class="tools">
       <b>狼人杀</b>
       <button :disabled="exporting" @click="vertical=!vertical">{{ vertical ? '横屏预览' : '竖屏预览' }}</button>
@@ -513,9 +523,9 @@ function play() {
               <b>{{ period }}</b>
               <div class="survivors">
                 <span v-for="p in seats" :key="p.name" :style="p.style" :class="{gone:state.dead.has(p.name),'pack-role':wolf(p),'power-role':faction(p)==='神'}"
-                  :title="label(p)+' · '+zh(p.role)" :aria-label="label(p)+'，'+zh(p.role)+(state.dead.has(p.name)?'，已出局':'，存活')">
+                  :title="[label(p),zh(p.role),p.model].filter(Boolean).join(' · ')" :aria-label="label(p)+'，'+zh(p.role)+(state.dead.has(p.name)?'，已出局':'，存活')">
                   <i class="sprite bust"><small>{{ p.seat }}</small></i>
-                  <em class="model-tag">{{ p.label }}</em>
+                  <em class="model-tag" :class="{versioned:p.label.length>8}">{{ p.label }}</em>
                   <strong>{{ zh(p.role) }}</strong>
                 </span>
               </div>
@@ -618,8 +628,7 @@ footer input {flex:1;min-width:95px;accent-color:var(--mint)}
 .clean .notice {position:absolute;z-index:300;max-width:80%;top:1%;font-size:12px}
 .safe {position:absolute; inset:6% 3% 5%;display:flex;flex-direction:column;min-height:0}
 /* Keep the same center and crop in preview, recording and exported frames. */
-.vertical .safe {inset:12% 6%}
-.vertical.recording .safe,.vertical .screen.printing .safe {inset:11% 18% 25% 4%}
+.vertical .safe {inset:11% 18% 25% 4%}
 .sprite {background:url('../assets/actors.png') var(--x) var(--y)/400% 400% no-repeat;image-rendering:pixelated;aspect-ratio:1}
 .sprite.bust {background-image:url('../assets/busts.png')}
 .hud {flex:none;background:#06161bf7;border:1px solid #26585b;box-shadow:0 .35cqw #010607;margin-bottom:1cqw;font-size:1.22cqw}
@@ -708,16 +717,14 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .vertical .groups {gap:.65cqw;font-size:2.2cqw}
 .vertical .groups b,.vertical .tracker>b {font-size:2.65cqw}
 .vertical .checks {gap:.7cqw;max-width:43%;white-space:normal}
-.vertical .scene {grid-template-columns:minmax(0,1fr);grid-template-rows:68cqw minmax(0,1fr);gap:1.5cqw}
-.vertical.recording .scene {grid-template-rows:62cqw minmax(0,1fr)}
-.vertical article {padding:2.1cqw 3.4cqw;animation-name:fadeIn}
-.vertical article h2 {font-size:4.5cqw;margin:.85cqw 0 1.6cqw}
+.vertical .scene {grid-template-columns:minmax(0,1fr);grid-template-rows:62cqw minmax(0,1fr);gap:1.5cqw}
+.vertical article {padding:1.6cqw 2.6cqw;animation-name:fadeIn}
+.vertical article h2 {font-size:4cqw;margin:.65cqw 0 1cqw;max-width:65%}
 .vertical .phase,.vertical article h2 small,.vertical h3 {font-size:2.45cqw}
 .vertical .caption {padding-top:1.35cqw}
 
 .vertical .phase {display:none}
-.vertical article h2 {margin:.65cqw 0 1cqw}
-.vertical .caption h3 {margin-bottom:.4cqw}
+.vertical .caption h3 {position:absolute;right:2.6cqw;top:2.25cqw;line-height:5cqw;gap:1cqw;margin:0}
 .vertical .room {--note-size:2.3cqw}
 .vertical .room .actor b {padding-inline:.25cqw}
 .card,.cut,.countdown {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:0;position:relative}
@@ -747,24 +754,19 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .awards span {color:#ffda90;font-size:1.18cqw}
 .awards b {font-size:1.55cqw;color:var(--model)}
 .awards small {position:absolute;top:.73cqw;right:.75cqw;font-size:1.04cqw;color:#cadfef}
-.vertical .card {gap:3cqw}
-.vertical .card:not(.outro) {
-  display:grid;
-  grid-template-columns:100%;
-  grid-template-rows:minmax(0,1fr) auto minmax(0,1fr);
-}
-.vertical .card:not(.outro) .marquee {align-self:end}
-.vertical .form-key {align-self:start;justify-self:center}
+.vertical .card {gap:2cqw}
+.vertical .card:not(.outro) {display:flex}
+.vertical .card:not(.outro) .marquee,.vertical .form-key {align-self:center}
+.vertical .marquee h1 {font-size:7.25cqw;margin:1cqw 0}
 .vertical .lineup {width:100%;gap:1.4cqw}
 .vertical .member {padding:1.1cqw .35cqw}
-.vertical .member .sprite {height:16cqw}
+.vertical .member .sprite {height:14cqw}
 .vertical .member strong {font-size:2.65cqw}
 .vertical .member>b,.vertical .result {font-size:2.43cqw}
 .vertical .form {gap:.65cqw;margin:.75cqw 0}
 .vertical .form i {width:2.25cqw;height:.85cqw}
-.vertical .marquee h1 {font-size:8.45cqw;margin:1.5cqw 0}
 .vertical .kicker,.vertical .byline,.vertical .form-key {font-size:2.5cqw}
-.vertical .outro .sprite {height:12cqw}
+.vertical .outro .sprite {height:11cqw}
 .vertical .outro .member {padding:.5cqw 0}
 .vertical .awards {grid-template-columns:1fr 1fr;gap:1.6cqw;width:100%}
 .vertical .awards div {padding:1.3cqw 2cqw;border-left-width:.6cqw}
@@ -809,25 +811,16 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .survivors .gone .model-tag {color:#adc0c4}
 .vertical .survivors .model-tag {font-size:1.37cqw}
 .vertical .survivors:has(span:nth-child(11)) .model-tag {font-size:1.12cqw}
-.vertical.recording .survivors span,.vertical .printing .survivors span {max-width:7cqw}
 .vertical :is(.tracker,.intel) {padding-block:.55cqw}
-.vertical .caption p {font-size:3.5cqw;line-height:1.34}
-.vertical .screen.printing:has(.cover-title) .safe {top:15%}
-.vertical .screen.printing .scene {grid-template-rows:59cqw minmax(0,1fr)}
-.vertical.recording .card,.vertical .printing .card {gap:2cqw}
-.vertical.recording .card:not(.outro),.vertical .printing .card:not(.outro){display:flex}
-.vertical :is(.recording,.printing) .card:not(.outro) .marquee {align-self:center}
-.vertical.recording .card:not(.outro) .marquee,.vertical.recording .form-key,
-.vertical .printing .form-key {align-self:center}
+.vertical .caption p {font-size:3.5cqw;line-height:1.34;word-break:break-all}
+/* Reserve the title strip before capture so exporting never moves the HUD. */
+.vertical .safe:has(.scene) {padding-top:6.5cqw}
 .vertical .card:has(.member:nth-child(10)) .member strong {font-size:2.18cqw;letter-spacing:-.025em}
-.vertical.recording .marquee h1,.vertical .printing .marquee h1{font-size:7.25cqw;margin:1cqw 0}
 .vertical .intel .checks {overflow-wrap:anywhere}
-.vertical.recording article,.vertical .printing article {padding:1.6cqw 2.6cqw}
-.vertical.recording article h2,.vertical .printing article h2 {font-size:4cqw}
-.vertical .caption p {word-break:break-all}
+.survivors .model-tag.versioned {font-size:.69cqw;line-height:1.7}
+.vertical .survivors .model-tag.versioned {font-size:1.08cqw;line-height:1.9}
+.vertical .survivors:has(span:nth-child(11)) .model-tag.versioned {font-size:.95cqw;line-height:1.77}
 .vertical .tracker .survivors .model-tag {text-overflow:ellipsis;overflow:hidden}
-.vertical.recording .member .sprite,.vertical .printing .member .sprite {height:14cqw}
-.vertical.recording .outro .sprite,.vertical .printing .outro .sprite {height:11cqw}
 .tally:has(.bubble) {top:50%;font-size:2.45cqw;gap:.25cqw}
 .tally .bubble {margin-bottom:1.8cqw;text-shadow:none}
 .touch-controls {display:none}

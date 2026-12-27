@@ -31,7 +31,7 @@ function isGoodWinner(winner) {
  * Replay all finished games chronologically and compute ELO ratings.
  * Returns { overall, byRole: { good, evil }, byGame: { 'two-rooms': {...}, ... } }
  */
-function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], snapshot } = {}) {
+function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], snapshot, history } = {}) {
   const db = getDb();
 
   const conditions = ["status = 'finished'"];
@@ -112,6 +112,11 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
     const avgGood = [...goodModels].reduce((s, m) => s + ensure(ratings.good, m).rating, 0) / goodModels.size;
     const avgEvil = [...evilModels].reduce((s, m) => s + ensure(ratings.evil, m).rating, 0) / evilModels.size;
 
+    // Observe the leaderboard replay without applying a second rating formula.
+    const tracked = history?.model
+    const side = history && (goodModels.has(tracked) ? 'good' : evilModels.has(tracked) ? 'evil' : null)
+    const before = side && Math.round(ratings.overall[tracked]?.rating ?? BASE)
+
     // Use the same single result per model as the overall leaderboard.
     if (snapshot && !captured) {
       for (const model of new Set([...goodModels,...evilModels])) {
@@ -153,6 +158,13 @@ function computeElo(gameTypeFilter, { savedOnly = false, excludeModels = [], sna
         o.games++;
         if (!goodWon) o.wins++;
       }
+    }
+    if (side) {
+      history.rows.push({
+        game_id: game.id, game_type: game.game_type, created_at: game.created_at,
+        role: side, opponentAvg: side === 'good' ? avgEvil : avgGood,
+        rating_before: before, rating_after: Math.round(ratings.overall[tracked].rating),
+      })
     }
     if (snapshot?.id === game.id) {
       for (const [model, entry] of Object.entries(snapshot.entries)) {
@@ -233,51 +245,9 @@ export function getEloRankings({ savedOnly = false, excludeModels = [] } = {}) {
  * Get ELO history for a model (computed dynamically by replaying games).
  */
 export function getEloHistory(model) {
-  const db = getDb();
-  const games = db.prepare("SELECT id, players, winner, game_type, created_at FROM games WHERE status = 'finished' ORDER BY julianday(COALESCE(finished_at,created_at)), rowid").all();
-
-  const history = [];
-  let rating = BASE;
-
-  for (const game of games) {
-    if (!game.winner || game.winner === 'draw') continue;
-    const players = JSON.parse(game.players);
-    const goodWon = isGoodWinner(game.winner);
-
-    const goodModels = new Set();
-    const evilModels = new Set();
-    let modelSide = null;
-
-    for (const p of players) {
-      const m = p.model || 'unknown';
-      const side = getSide(p);
-      if (side === 'good') goodModels.add(m);
-      else if (side === 'evil') evilModels.add(m);
-      if (m === model) modelSide = side;
-    }
-
-    if (!modelSide) continue;
-
-    const opponentAvg = modelSide === 'good'
-      ? [...evilModels].reduce((s, m) => s + BASE, 0) / evilModels.size  // simplified
-      : [...goodModels].reduce((s, m) => s + BASE, 0) / goodModels.size;
-
-    const won = (modelSide === 'good' && goodWon) || (modelSide === 'evil' && !goodWon);
-    const before = rating;
-    const exp = expectedScore(rating, opponentAvg);
-    rating += K * ((won ? 1 : 0) - exp);
-
-    history.push({
-      game_id: game.id,
-      game_type: game.game_type,
-      role: modelSide,
-      rating_before: Math.round(before),
-      rating_after: Math.round(rating),
-      created_at: game.created_at,
-    });
-  }
-
-  return history;
+  const history = {model, rows:[]};
+  computeElo(null, {history});
+  return history.rows;
 }
 
 // Legacy stubs — no-ops now

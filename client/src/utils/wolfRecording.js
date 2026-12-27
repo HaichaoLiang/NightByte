@@ -40,6 +40,7 @@ export function assignCast(players) {
   const reserved = new Set(entries.filter(([,v])=>v.known).map(([,v])=>v.sprite))
   const colors = new Set()
   const labels = new Set()
+  const familyOf = id => id.match(/(?:^|[-._ ])(sonnet|opus|haiku)(?=$|[-._ 0-9])/i)?.[1]?.toUpperCase()
   for (const [,look] of entries) {
     const {id,hash}=look
     if (!look.known) {
@@ -53,11 +54,12 @@ export function assignCast(players) {
     }
     const siblings=entries.filter(([,v])=>v.known && v.sprite===look.sprite && v!==look)
     if (look.known && siblings.length) {
-      const family=id.match(/(?:^|[-._ ])(sonnet|opus|haiku)(?=$|[-._ 0-9])/i)?.[1]
+      const family=familyOf(id)
       const version=id.match(/\d+(?:[._-]\d{1,2}\b)?/)?.[0].replace(/[_-]/g,'.')
       const words=id.split(/[-_. ]/).filter(w=>/^(pro|flash|mini|plus|lite|max|chat|reasoner)$/i.test(w))
       const short=(family || words.at(-1) || look.label).toUpperCase()
-      look.label=short
+      const sameFamily = family && siblings.some(([,other])=>familyOf(other.id)===family)
+      look.label=sameFamily && version ? family+' '+version : short
       if (version && !family) look.label=(short.slice(0,4)+version).slice(0,8)
     }
     const base=look.label
@@ -146,7 +148,7 @@ export function situation(events) {
     if (['no_elimination','elimination'].includes(e.type)) tied=[]
     if (e.type === 'elimination') dead.add(e.player)
     if (e.type === 'mayor_elected') { mayor=e.player; tied=[] }
-    if (e.type === 'election_end' || (e.type === 'narrator' && /无人当选|警徽流失/.test(e.message))) tied=[]
+    if (e.type === 'narrator' && /无人当选|警徽流失/.test(e.message)) tied=[]
     if (e.type === 'wolf_action') tied=[]
     if (e.type === 'mayor_successor') mayor=e.to || ''
     if (e.type === 'witch_decision') {
@@ -200,7 +202,7 @@ export function awards(events,seats,winner) {
   const best = leader('score',winners) || leader('words',winners)
   const loud = leader('words'), suspected = leader('heat'), mistake = leader('error')
   return [
-    ['MVP',best,best && best.score+' 分'],
+    ['MVP',best,best && (best.score > 0 ? best.score+' 分' : best.words+' 字')],
     ['最离谱操作',mistake,mistake && '误伤 '+mistake.error+' 分'],
     ['最话痨',loud,loud && loud.words+' 字'],
     ['被怀疑王',suspected,suspected && suspected.heat+' 票'],

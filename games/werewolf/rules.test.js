@@ -1412,3 +1412,21 @@ test('同品牌版本可区分，自定义模型按完整前缀识别并独立�
   assert.equal(new Set(rest.map(p=>p.color)).size,rest.length)
   assert.equal(new Set(rest.map(p=>p.style['--x']+','+p.style['--y'])).size,rest.length)
 })
+
+test('MVP 零分时按发言字数展示，得分时仍展示分数',()=>{
+  const seats=[{name:'A',party:'villager'},{name:'B',party:'villager'},{name:'C',role:'werewolf'}]
+  const speech=[{type:'discussion',player:'A',message:'过。'},{type:'discussion',player:'B',message:'我先表水。'}]
+  const [,best,metric]=awards(speech,seats,'villager')[0]
+  assert.equal(best.name,'B')
+  assert.equal(metric,'5 字')
+  assert.doesNotMatch(metric,/0 分/)
+  const [,scorer,points]=awards([...speech,{type:'vote',player:'A',target:'C'}],seats,'villager')[0]
+  assert.equal(scorer.name,'A')
+  assert.equal(points,'1 分')
+})
+
+test('同桌同系列按小版本区分，单独系列保留短名',()=>{
+  const models=['anthropic/claude-sonnet-4-5','claude-sonnet-4-6','claude-opus-4-6']
+  const cast=assignCast(models.map(model=>({model,name:model})))
+  assert.deepEqual(cast.map(p=>p.label),['SONNET 4.5','SONNET 4.6','OPUS'])
+})

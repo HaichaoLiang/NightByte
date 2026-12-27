@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { getRecordingForm } from './elo.js'
+import { getRecordingForm, getEloHistory, getEloRankings } from './elo.js'
 import { app } from './index.js'
 import { getDb, getGame, getGameLogs } from './db.js'
 import { getGameControl } from '../core/game-runner.js'
@@ -65,6 +65,26 @@ test('录制：心跳、手动停止、补发事件、数据库会话、删除�
   assert.equal(shadow.X.rating,1500)
   assert(shadow.X.delta<0 && shadow.Y.delta>0)
   assert.deepEqual(await formFor('open'),frozen)
+
+  await t.test('历史按完赛顺序使用真实阵营均分，与每局排行榜一致',()=>{
+    const matches = [
+      ['H','J','villager',1500],
+      ['H','K','werewolf',1500],
+      ['H','J','werewolf',1484],
+      ['H','L','villager',1500],
+    ]
+    const ratings=[1500]
+    for (const [i,[good,evil,winner]] of matches.entries()) {
+      const seats=[{model:good,party:'villager'},{model:evil,party:'werewolf'}]
+      insert.run('history'+i,JSON.stringify(seats),'finished',winner,stamp(5-i),stamp(6+i))
+      ratings.push(getEloRankings().overall.find(p=>p.model==='H').rating)
+    }
+    const history=getEloHistory('H')
+    assert.deepEqual(history.map(r=>r.opponentAvg),matches.map(m=>m[3]))
+    assert.deepEqual(history.map(r=>r.rating_before),ratings.slice(0,-1))
+    assert.deepEqual(history.map(r=>r.rating_after),ratings.slice(1))
+    assert.equal(Math.round(getEloHistory('J')[1].opponentAvg),ratings[2])
+  })
 
   let pending, calls=0, broken=false
   t.mock.method(globalThis,'fetch',async (url,opts)=>{
