@@ -1,4 +1,12 @@
+<script>
+// The keyed router-view replaces the entire stage when navigating between games.
+// Keep a notice only for the destination route, even if its replay loads later.
+const coverNotices = new WeakMap()
+</script>
+
 <script setup>
+import { inject, onBeforeUnmount } from 'vue'
+import { routerKey } from 'vue-router'
 import { computed, ref, watch, onUnmounted, onMounted, nextTick } from 'vue'
 import { buildFrames, assignCast, faction, wolf, subtitles, situation, awards } from '../utils/wolfRecording'
 import { exportCover } from '../utils/recordingCover'
@@ -228,12 +236,13 @@ function delta(p) {
   return n == null ? '—' : (n>0?'+':'')+n
 }
 
+const router = inject(routerKey, null)
 const recordingId = computed(() => props.gameId || props.events?.[0]?.gameId)
 watch(recordingId, () => {
   clearInterval(clock)
   clearPlayback()
   clearError()
-  pendingCoverError = null
+  reportPendingCoverError()
   countdown.value=0
   exporting.value=false
   following.value=false
@@ -267,10 +276,7 @@ function leaveRecording() {
   clearInterval(clock)
   countdown.value=0
   setClean(false)
-  if (pendingCoverError) {
-    showError(pendingCoverError)
-    pendingCoverError = null
-  }
+  reportPendingCoverError()
 }
 function enterClean() {
   if (exporting.value) return
@@ -297,6 +303,14 @@ function record(portrait) {
 }
 let errorTimer
 let pendingCoverError = null
+function reportPendingCoverError() {
+  if (!pendingCoverError) return
+  showError(pendingCoverError.message)
+  pendingCoverError = null
+}
+function clearPendingCoverError(id) {
+  if (id===recordingId.value && pendingCoverError?.id===id) pendingCoverError = null
+}
 function showError(message) {
   clearError()
   exportError.value = message
@@ -310,6 +324,7 @@ function clearError() {
 async function cover() {
   if (!screen.value || countdown.value || exporting.value) return
   const id = recordingId.value
+  clearPendingCoverError(id)
   const portrait = vertical.value
   const title = '狼人杀 · '+coverTitle.value
   clearError()
@@ -318,11 +333,15 @@ async function cover() {
   exporting.value=true
   try {
     await nextTick()
-    if (!disposed && id===recordingId.value) await exportCover(screen.value,portrait,title)
+    if (!disposed && id===recordingId.value) {
+      await exportCover(screen.value,portrait,title)
+      if (!disposed) clearPendingCoverError(id)
+    }
   } catch (err) {
     if (!disposed && id===recordingId.value) {
       if (clean.value) {
-        pendingCoverError = '对局 ' + (id || '未知') + ' · ' + new Date().toLocaleString('zh-CN', {hour12:false}) + ' 封面导出失败，请重试。'
+        const time = new Date().toLocaleString('zh-CN', {hour12:false})
+        pendingCoverError = {id, message:'对局 ' + (id || '未知') + ' · ' + time + ' 封面导出失败，请重试。'}
       } else {
         showError('封面导出失败，请重试。')
       }
@@ -352,7 +371,20 @@ function playbackKey(event) {
   else return
   event.preventDefault()
 }
-onMounted(()=>window.addEventListener('keydown',playbackKey))
+onBeforeUnmount(()=>{
+  const target = router?.currentRoute.value
+  if (pendingCoverError && target?.name==='game' && target.params.id!==pendingCoverError.id) {
+    coverNotices.set(target,pendingCoverError.message)
+  }
+})
+onMounted(()=>{
+  window.addEventListener('keydown',playbackKey)
+  const target = router?.currentRoute.value
+  if (target && target.params.id===recordingId.value && coverNotices.has(target)) {
+    showError(coverNotices.get(target))
+    coverNotices.delete(target)
+  }
+})
 onUnmounted(()=>{
   disposed=true
   clearError()
