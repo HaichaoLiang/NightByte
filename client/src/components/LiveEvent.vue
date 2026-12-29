@@ -226,6 +226,8 @@ const content = computed(() => {
         e.requestId && '请求 ID: '+e.requestId]
       return '<span class="live-label">接口报错</span> '+esc(info.filter(Boolean).join(' · '))
     }
+    case 'fallback_warning':
+      return '<strong class="live-evil">连续代行警告</strong> '+esc(e.message)
     case 'provider_error':
     case 'model_pass':
     case 'explosion_expired':

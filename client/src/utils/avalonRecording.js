@@ -29,6 +29,8 @@ export function buildFrames(events) {
   let votes=[]
   for (const event of events) {
     const {type}=event
+    // fallback_warning is for live operators and the event log only. Keep it
+    // out of every playback frame, including recordings of secret quests.
     if (!Object.hasOwn(phases,type)) continue
     const frame={type,round:event.round,message:event.message,fallback:!!event.fallback}
     if (type==='game_start') {

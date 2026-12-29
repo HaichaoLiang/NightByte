@@ -18,12 +18,16 @@ const strategies = {
 }
 export function instructions(g,i) {
   const p=g.players[i], n=g.players.length
-  const seen=vision(g.players,i).map(s=>s+'号').join('、')
+  const knowsTeam=p.party==='evil' && p.role!=='oberon'
+  const seen=vision(g.players,i).map(seat=>{
+    const tag=knowsTeam ? '（'+roleNames[g.players[seat-1].role]+'）' : ''
+    return seat+'号'+tag
+  }).join('、')
   const clue = {
     merlin:'你看见的邪恶玩家：'+seen+'。你看不见莫德雷德，但能见到奥伯伦。',
     percival:'真假梅林候选：'+seen+'。其中一位是梅林，另一位是莫甘娜，无法分辨。',
     loyal:'无额外线索。', oberon:'无额外线索。你与其他邪恶玩家互不可见。',
-  }[p.role] || '除奥伯伦外的邪恶队友：'+seen+'。不知道其具体角色。'
+  }[p.role] || '除奥伯伦外的邪恶队友：'+seen+'。'
   const good=g.players.filter(x=>x.party==='good').length
   return [
     '你在玩阿瓦隆。你是'+(i+1)+'号，身份：'+roleNames[p.role]+'，'+(p.party==='good'?'善良':'邪恶')+'阵营。',
@@ -85,7 +89,9 @@ export function prompt(g,i,task) {
   if (g.enableThoughts && !secret) format.thought='一句角色独白'
   return [
     '第'+g.round+'次任务，队长'+(g.leader+1)+'号，已否决'+g.rejections+'次。座位：'+g.players.map((_,j)=>(j+1)+'号').join('、'),
-    ...lines.slice(secret?0:p.seen),
+    // The proposal snapshot predates discussion and has its own baseline.
+    // A seat's live-history cursor may already have advanced past its end.
+    ...lines.slice(secret || task.kind==='team_vote' ? 0 : p.seen),
     ...(task.discussion?.length ? ['【本次提队后的公开讨论】', ...task.discussion] : []),
     ...p.inbox,task.prompt,
     'action 只能填 '+task.actions.join(' 或 ')+'，不得编造动作或将多个动作拼起来。',

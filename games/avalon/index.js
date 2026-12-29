@@ -19,6 +19,8 @@ export function setup(options={}) {
   const g=rules.createGame(config.names ?? seatNames(config,config.playerCount),config)
   g.decide=options.decide || decide
   g.privateSessions=true
+  // The runner constructs a new referee each phase. Keep counts on the game, by seat.
+  g.fallbacks=g.players.map(()=>({streak:0,warnings:0}))
   return g
 }
 export const isOver=g=>g.phase==='done'
@@ -69,7 +71,7 @@ class Referee {
     const event={type,round,...data}
     this.g.log.push(event)
     this.onEvent(event)
-    if (data.message) this.g.history.push('任务'+round+'：'+data.message)
+    if (data.message && type!=='fallback_warning') this.g.history.push('任务'+round+'：'+data.message)
   }
 
   async ask(i,kind,actions,prompt,extra={}) {
@@ -81,14 +83,24 @@ class Referee {
     }
     g.nextRequest=Date.now()+g.intervalMs
     const task={kind,actions,prompt,count:g.players.length,seat:i+1,...extra}
+    const counter=g.fallbacks[i]
     try {
       const raw=await g.decide(g,i,task)
       await this.checkPause()
       const reply=validateReply(raw,task)
+      counter.streak=0
       return g.enableThoughts ? reply : {...reply,thought:undefined}
     } catch (e) {
       g.signal?.throwIfAborted()
       if (e instanceof ProviderFailure || e instanceof BudgetExceeded || e.message==='GAME_STOPPED') throw e
+      counter.streak++
+      if (counter.streak%3===0 && counter.warnings<3) {
+        counter.warnings++
+        // Do not forward the exception, diagnostic payload, prompt or decision.
+        const model=g.players[i].model.split(/[?#]/)[0]
+        this.emit('fallback_warning',{seat:i+1,model,streak:counter.streak,
+          message:(i+1)+'号（'+model+'）已连续 '+counter.streak+' 次由规则代行，请检查模型渠道与公开记录。'})
+      }
       const reason=e.correction || (e.status?'服务商错误 '+e.status:e.name==='TimeoutError'?'请求超时':'模型调用失败')
       return {...fallback(g,i,task),fallback:true,reason,detail:e.providerDetail}
     }

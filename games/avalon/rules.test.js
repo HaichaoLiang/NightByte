@@ -289,3 +289,135 @@ test('规则代行：无有效怀疑时选择最小善良座号，同分同理�
   game.log.push({type:'speak',player:assassin.name,message:seats[2]+'号很像梅林'})
   assert.equal(plugin.fallbackTarget(game,assassin.index),seats[2])
 })
+
+// Exercise the production decision path: only the remote HTTP endpoint is fake.
+// Each captured payload has already gone through decide(), prompt() and session trimming.
+for (const discussionRounds of [0,1]) test('真实会话：讨论 '+discussionRounds+' 轮后，五名表决者看见提队和相同讨论，收齐前没有票型',async t=>{
+  const models=Array.from({length:5},(_,i)=>'unit/voter-'+(i+1))
+  const prompts=[], published=[]
+  setKeyLookup(()=>({api_key:'dummy',base_url:'http://unit.invalid/v1'}),()=> 'unit')
+  t.after(()=>setKeyLookup(null,null))
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    assert.equal(url,'http://unit.invalid/v1/chat/completions')
+    const {messages,model}=JSON.parse(opts.body)
+    const last=messages.at(-1).content
+    const line=last.split('\n').find(s=>s.includes('"action":'))
+    const action=JSON.parse(line.slice(line.indexOf('{'))).action
+    const reply={action,message:'我的看法还没变。'}
+    if (action==='propose') {
+      reply.targets=[5,2]
+      reply.message='提名记号'+published.length/5
+    }
+    if (action==='speak') reply.message='讨论记号'+model
+    if (action==='approve') {
+      const proposal=Math.floor(prompts.length/5)
+      prompts.push({model,last,messages,shown:published.length})
+      reply.action=prompts.length%5===1?'approve':'reject'
+      reply.message='密投暗记'+proposal+'_'+model
+    }
+    return Response.json({choices:[{message:{content:JSON.stringify(reply)}}],usage:{prompt_tokens:20,completion_tokens:10}})
+  })
+  const game=await runGame(plugin,{playerCount:5,discussionRounds,playerModels:models,
+    onEvent:e=>{if(e.type==='team_vote') published.push(e)}})
+  assert.equal(game.winReason,'five_rejections')
+  assert(!game.log.some(e=>e.type==='model_pass'))
+  const proposals=game.log.filter(e=>e.type==='propose')
+  assert.equal(prompts.length,25)
+  for (const [index,proposal] of proposals.entries()) {
+    const batch=prompts.slice(index*5,index*5+5)
+    assert.deepEqual(batch.map(p=>p.model),models)
+    assert(proposal.message.includes('队长提队 [5、2]'))
+    for (const {last,shown,messages} of batch) {
+      assert.equal(shown,index*5)
+      assert(last.includes(proposal.message),'缺少本次提队完整名单：'+proposal.message)
+      assert(last.includes('提名记号'+index))
+      if (index>0) assert(last.includes('密投暗记'+(index-1)+'_'))
+      assert(last.includes('第1次任务'))
+      assert(last.includes('已否决'+index+'次'))
+      for (const voter of models) assert.equal(last.includes('讨论记号'+voter),!!discussionRounds)
+      assert(!JSON.stringify(messages).includes('密投暗记'+index+'_'))
+    }
+  }
+  assert.equal(published.length,25)
+})
+
+test('邪恶队友逐席标注座号和角色，梅林与派西维尔只有无标注的线索',()=>{
+  const roles=['assassin','merlin','morgana','percival','mordred','oberon','loyal','loyal','loyal','loyal']
+  const g=plugin.setup({playerCount:10,includeMordred:true,includeOberon:true})
+  roles.forEach((role,i)=>Object.assign(g.players[i],{role,party:party(role)}))
+  for (const [seat,expected] of [[1,'3号（莫甘娜）、5号（莫德雷德）'],[3,'1号（刺客）、5号（莫德雷德）'],[5,'1号（刺客）、3号（莫甘娜）']]) {
+    const system=instructions(g,seat-1)
+    assert(system.includes(expected),system.split('\n')[1])
+    assert(!system.includes('不知道其具体角色'))
+    assert(!system.includes('6号（奥伯伦）'))
+  }
+  const standard=plugin.setup({playerCount:7})
+  const list=lineup(7)
+  list.forEach((role,i)=>Object.assign(standard.players[i],{role,party:party(role)}))
+  assert(instructions(standard,4).includes('7号（爪牙）'))
+  assert(instructions(standard,6).includes('5号（刺客）、6号（莫甘娜）'))
+  // Public rules still name the deck. The private seat list must never map those roles.
+  const merlin=instructions(g,1), percival=instructions(g,3)
+  assert(merlin.includes('1号、3号、6号'))
+  assert(percival.includes('2号、3号'))
+  assert.doesNotMatch(merlin.split('\n')[1].split('。')[0],/刺客|莫甘娜|爪牙|莫德雷德|奥伯伦/)
+  for (const system of [merlin,percival,instructions(g,5)]) {
+    assert.doesNotMatch(system,/\d+号[（(](?:梅林|莫甘娜|刺客|莫德雷德|奥伯伦|爪牙)/)
+  }
+  assert.doesNotMatch(instructions(g,5).split('\n')[1],/\d+号/)
+})
+
+test('扩展角色开关按人数、无爪牙、同时开启名额不足分别报错',()=>{
+  for (const playerCount of [5,6]) {
+    assert.throws(()=>plugin.setup({playerCount,includeMordred:true}),/莫德雷德.*无爪牙.*替换/)
+    assert.throws(()=>plugin.setup({playerCount,includeOberon:true}),/奥伯伦.*7 人.*无爪牙.*替换/)
+  }
+  for (const playerCount of [7,8,9]) {
+    assert.throws(()=>plugin.setup({playerCount,includeMordred:true,includeOberon:true}),/名额不足.*莫德雷德.*奥伯伦.*10 人/)
+    for(const role of ['includeMordred','includeOberon']) assert.equal(plugin.setup({playerCount,[role]:true}).players.length,playerCount)
+  }
+  assert.equal(plugin.setup({playerCount:10,includeMordred:true,includeOberon:true}).players.length,10)
+})
+
+test('连续代行在第三次警告，按座隔离，不记录错误原文，不进模型上下文和回放',async()=>{
+  let failed=0
+  const events=[]
+  const g=await simulate((g,i,t)=>{
+    if (i===1 && failed<3) {
+      failed++
+      throw Object.assign(new Error('Authorization: Bearer private-secret'),{providerDetail:{message:'raw-body'}})
+    }
+    return scripted(g,i,t)
+  },{playerModels:Array(5).fill('lab/sonnet-4-6?api_key=private-secret'),onEvent:e=>events.push({e,failed})})
+  const warnings=events.filter(({e})=>e.type==='fallback_warning')
+  assert.equal(warnings.length,1)
+  const [{e,failed:at}]=warnings
+  assert.equal(at,3)
+  assert.equal(e.seat,2)
+  assert.equal(e.model,'lab/sonnet-4-6')
+  assert.equal(e.streak,3)
+  // The runner adds usage totals to SSE. Check the raw event's allowlist separately.
+  const raw=g.log.find(event=>event.type==='fallback_warning')
+  assert.deepEqual(Object.keys(raw).sort(),['message','model','round','seat','streak','type'])
+  assert.match(e.message,/2号.*sonnet-4-6.*3/)
+  assert.doesNotMatch(JSON.stringify(e),/private-secret|raw-body|Authorization|Bearer/)
+  assert(g.log.some(row=>row.type==='fallback_warning' && row.message===e.message))
+  assert(!g.history.some(line=>line.includes(e.message)))
+  assert(!buildFrames(events.map(({e})=>e)).some(f=>f.type==='fallback_warning'))
+})
+
+test('按座累计、正常回复清零，重新累计且每局每座最多警告三次',async()=>{
+  const counts=[0,0,0,0,0]
+  const events=[]
+  const g=await simulate((g,i,t)=>{
+    counts[i]++
+    if(i===0 && counts[i]!==4) return null
+    if(i===1 && counts[i]<=2) return null
+    if(t.kind==='team_vote' && g.rejections<4) return {action:'reject',message:'换辆车'}
+    return scripted(g,i,t)
+  },{onEvent:e=>{if(e.type==='fallback_warning') events.push([e.seat,e.streak,counts[e.seat-1]])}})
+  assert.equal(g.round,3)
+  assert.deepEqual(events,[[1,3,3],[1,3,7],[1,6,10]])
+  const normal=await simulate()
+  assert(!normal.log.some(e=>e.type==='fallback_warning'))
+})

@@ -129,7 +129,7 @@
             </td>
             <td class="center">{{ g.player_count || g.players?.length || '?' }}</td>
             <td class="center">{{ g.rounds || '?' }}</td>
-            <td><strong :class="g.winner && g.winner !== 'draw' ? (isWinnerGood(g) ? 'good-win' : 'evil-win') : ''">{{ g.game_type==='avalon' && g.winner==='evil' ? '邪恶' : g.winner ? zh(g.winner) : zh(g.status) }}</strong></td>
+            <td><strong :class="g.winner && g.winner !== 'draw' ? (isWinnerGood(g) ? 'good-win' : 'evil-win') : ''">{{ winnerLabel(g) }}</strong></td>
             <td class="date-cell">{{ formatDate(g.created_at) }}</td>
             <td><router-link :to="'/game/'+g.id" class="watch-link" @click.stop>{{ g.status==='running' ? '直播' : g.status==='error' ? '记录' : '回放' }} ▶</router-link></td>
             <td v-if="!isStatic" class="action-cell">
@@ -274,6 +274,11 @@ function getModels(g) {
   const goodModel = side(goodParties, g.model_good || g.model_liberal || g.model)
   const evilModel = side(evilParties, g.model_evil || g.model_fascist || g.model)
   return { goodModel, evilModel }
+}
+
+function winnerLabel(g) {
+  if (g.game_type==='avalon' && ['good','evil'].includes(g.winner)) return FACTION_LABELS.avalon[g.winner]
+  return g.winner ? zh(g.winner) : zh(g.status)
 }
 
 function isWinnerGood(g) {

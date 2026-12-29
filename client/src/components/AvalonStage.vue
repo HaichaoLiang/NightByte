@@ -19,6 +19,8 @@ const providerFailure = computed(() => {
   const visible = props.live ? props.events : frames.value.slice(0, cursor.value + 1)
   return visible?.find(event => event.type === 'provider_error')
 })
+const fallbackWarning = computed(()=>props.live && !props.finished &&
+  props.events?.findLast(e=>e.type==='fallback_warning')?.message)
 const budgetNotice = computed(() => {
   const events = props.events || []
   const latest = props.live ? events.at(-1) : frames.value[cursor.value]
@@ -386,6 +388,7 @@ function play() {
     <div v-if="!clean" class="tips">录制从片头开始　·　空格 暂停 / 继续　← → 翻页　P 导出封面　Esc 或双击退出净屏</div>
     <div v-if="!clean && exportError" role="alert" class="notice">{{ exportError }}</div>
     <div v-if="!clean && (providerFailure || budgetNotice)" class="notice" role="alert">{{ providerFailure?.message || budgetNotice }}</div>
+    <div v-if="!clean && fallbackWarning" class="notice" role="alert">{{ fallbackWarning }}</div>
     <div ref="screen" class="screen" :class="{printing:exporting}" :style="{'--glow':colour}" @dblclick="leaveRecording">
       <div class="safe">
         <div v-if="countdown" class="countdown" :key="countdown"><b>{{ countdown }}</b></div>

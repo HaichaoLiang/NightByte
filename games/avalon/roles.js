@@ -19,10 +19,11 @@ export function failsRequired(count,index) {
 export function lineup(count,{includeMordred=false,includeOberon=false}={}) {
   questSizes(count)
   if (typeof includeMordred!=='boolean' || typeof includeOberon!=='boolean') throw new Error('可选角色开关必须为布尔值')
-  if (includeOberon && count<7) throw new Error('奥伯伦仅限 7 人及以上')
+  if (includeOberon && count<7) throw new Error('奥伯伦仅限 7 人及以上；5–6 人局无爪牙可替换')
   const evil = count===10 ? 4 : count>=7 ? 3 : 2
   const extra = [...(includeMordred?['mordred']:[]), ...(includeOberon?['oberon']:[])]
-  if (extra.length>evil-2) throw new Error('爪牙名额不足，莫德雷德与奥伯伦仅 10 人局可同时开启')
+  if (includeMordred && evil===2) throw new Error('莫德雷德仅限 7 人及以上；5–6 人局无爪牙可替换')
+  if (extra.length>evil-2) throw new Error('爪牙名额不足，7–9 人只能选一位，莫德雷德与奥伯伦仅 10 人局可同时开启')
   return ['merlin','percival',...Array(count-evil-2).fill('loyal'),
     'assassin','morgana',...extra,...Array(evil-2-extra.length).fill('minion')]
 }
