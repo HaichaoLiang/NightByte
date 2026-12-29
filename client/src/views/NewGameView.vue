@@ -39,7 +39,23 @@
           <input type="range" v-model.number="playerCount" :min="minPlayers" :max="maxPlayers" />
         </div>
 
-        <template v-if="wolf">
+        <template v-if="bySeat">
+          <template v-if="avalon">
+            <div class="form-group">
+              <label for="debate">提队后讨论</label>
+              <select id="debate" v-model.number="discussionRounds">
+                <option :value="1">一轮 · 全员依次发言</option>
+                <option :value="0">跳过讨论，直接投票</option>
+              </select>
+              <small>五次任务人数　{{ avalonRoles.questSizes(playerCount).join(' / ') }}{{ playerCount>=7?'　第四次需双败':'' }}</small>
+            </div>
+            <div class="form-group">
+              <label><input v-model="includeMordred" type="checkbox" :disabled="!canMordred"> 莫德雷德 · 梅林不可见</label>
+              <label><input v-model="includeOberon" type="checkbox" :disabled="!canOberon"> 奥伯伦 · 与邪恶队友互不可见</label>
+              <small>分别替换一名爪牙。7 人起可选其一，10 人可同时启用。</small>
+            </div>
+          </template>
+          <template v-else>
           <div class="form-group" v-if="[9,12].includes(playerCount)">
             <label for="variant">身份板型</label>
             <select id="variant" v-model="variant">
@@ -63,6 +79,7 @@
               <option :value="false">关闭</option>
             </select>
           </div>
+          </template>
           <div class="form-group">
             <label for="pace">每局请求最小间隔</label>
             <select id="pace" v-model.number="intervalMs">
@@ -138,7 +155,7 @@
         <div class="form-group thoughts-option">
           <label>
             <input type="checkbox" v-model="enableThoughts" />
-            <span v-if="wolf">角色独白（观众可见，会增加 Token 用量）</span>
+            <span v-if="bySeat">角色独白（观众可见，会增加 Token 用量）</span>
             <span v-else>私下分析（发言前生成分析，会增加 Token 用量）</span>
           </label>
         </div>
@@ -154,7 +171,7 @@
 
       <section class="battle-section">
         <h2>批量对战</h2>
-        <p v-if="wolf" class="battle-desc">沿用左侧座位模型，每局重新盲抽身份。多局同时运行，请留意服务商共享额度。</p>
+        <p v-if="bySeat" class="battle-desc">沿用左侧座位模型，每局重新盲抽身份。多局同时运行，请留意服务商共享额度。</p>
         <p v-else class="battle-desc">两个模型轮换阵营，连续进行多场对局。</p>
 
         <div class="battle-config">
@@ -172,12 +189,12 @@
 
         <button
           class="btn-primary btn-large btn-battle"
-          :disabled="battling || !ready || (!wolf && modelGood === modelEvil)"
+          :disabled="battling || !ready || (!bySeat && modelGood === modelEvil)"
           @click="launchBattle"
         >
           {{ battling ? `启动中… (${battleProgress}/${battleCount})` : `开始 ${battleCount} 局对战` }}
         </button>
-        <p v-if="!wolf && modelGood === modelEvil" class="battle-warn">批量对战需要选择两个不同的模型。</p>
+        <p v-if="!bySeat && modelGood === modelEvil" class="battle-warn">批量对战需要选择两个不同的模型。</p>
       </section>
     </div>
   </div>
@@ -185,6 +202,7 @@
 
 <script setup>
 import { defaultTokenBudget, defaultHistoryRounds } from '../../../games/werewolf/budget.js'
+import * as avalonRoles from '../../../games/avalon/roles.js'
 import { lineup, roleNames } from '../../../games/werewolf/roles.js'
 import { ref, computed, watch, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
@@ -195,12 +213,19 @@ const router = useRouter()
 
 const GAME_DEFAULTS = {
   'secret-dictator': { playerCount: 5, enableThoughts: false },
+  'avalon': { playerCount:9, enableThoughts:false },
   'werewolf': { playerCount: 7, enableThoughts: true },
   'two-rooms': { playerCount: 8, enableThoughts: true },
   'undercover': { playerCount: 4, enableThoughts: true },
 }
 
 const games = [
+  {
+    id:'avalon', name:'阿瓦隆', icon:'⚔',
+    desc:'秘密身份，圆桌组队，刺杀梅林。',
+    rules:'5–10 人。队长轮流提队，全员过半同意才能执行任务。连续五次否决或三次任务失败，邪恶胜。三次成功还要躲过刺客。7 人起第四次任务要两张失败票。',
+    tokenEstimate:'9 人局默认 400 万 Token',
+  },
   {
     id: 'werewolf', name: '狼人杀', icon: '\u{1F43A}',
     desc: '昼夜交替，在谎言中找出狼人。',
@@ -250,6 +275,13 @@ onMounted(async () => {
 
 const gameLength = ref('standard')
 const wolf = computed(() => gameType.value === 'werewolf')
+const avalon = computed(()=>gameType.value==='avalon')
+const bySeat = computed(()=>wolf.value || avalon.value)
+const discussionRounds=ref(1)
+const includeMordred=ref(false)
+const includeOberon=ref(false)
+const canMordred=computed(()=>playerCount.value>=7 && (playerCount.value===10 || !includeOberon.value))
+const canOberon=computed(()=>playerCount.value>=7 && (playerCount.value===10 || !includeMordred.value))
 const variant = ref('standard')
 const electMayor = ref(null)
 const witchSelf = ref('first')
@@ -265,7 +297,7 @@ const seatModels = ref([])
 const reuse = ref(false)
 const chosen = computed(() => seatModels.value.slice(0,playerCount.value))
 const ready = computed(() => {
-  if (!wolf.value) return !!modelGood.value && !!modelEvil.value
+  if (!bySeat.value) return !!modelGood.value && !!modelEvil.value
   if (!Number.isSafeInteger(tokenBudget.value) || tokenBudget.value < 1 ||
       !Number.isInteger(historyRounds.value) || historyRounds.value < 1 || historyRounds.value > 15) return false
   return chosen.value.length === playerCount.value && chosen.value.every(Boolean) &&
@@ -273,12 +305,18 @@ const ready = computed(() => {
 })
 const composition = computed(() => {
   const count = new Map()
-  for (const r of lineup(playerCount.value,variant.value)) count.set(r,(count.get(r) || 0)+1)
-  return [...count].map(([r,n]) => roleNames[r] + ' × ' + n).join('　')
+  const roles=avalon.value ? avalonRoles.lineup(playerCount.value,{includeMordred:includeMordred.value,includeOberon:includeOberon.value}) : lineup(playerCount.value,variant.value)
+  const labels=avalon.value ? avalonRoles.roleNames : roleNames
+  for (const r of roles) count.set(r,(count.get(r) || 0)+1)
+  return [...count].map(([r,n]) => labels[r] + ' × ' + n).join('　')
 })
-watch(playerCount, () => { variant.value = 'standard' }, { flush:'sync' })
+watch(playerCount, () => {
+  variant.value='standard'
+  if (!canMordred.value) includeMordred.value=false
+  if (!canOberon.value) includeOberon.value=false
+}, { flush:'sync' })
 watch([playerCount,availableModels,reuse,gameType], () => {
-  if (!wolf.value) return
+  if (!bySeat.value) return
   const ids = availableModels.value.map(m => m.value)
   const used = new Set()
   seatModels.value = Array.from({length:playerCount.value}, (_,i) => {
@@ -296,13 +334,24 @@ function assignSeat(index, id) {
   seatModels.value[index] = id
 }
 
-function wolfSettings() {
+function seatSettings() {
+  if (avalon.value) return {
+    tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels:chosen.value, intervalMs:intervalMs.value,
+    discussionRounds:discussionRounds.value, includeMordred:includeMordred.value, includeOberon:includeOberon.value,
+  }
   return { tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels: chosen.value, variant:variant.value, witchSelf:witchSelf.value,
     electMayor:electMayor.value ?? playerCount.value >= 8, intervalMs:intervalMs.value }
 }
 const enableThoughts = ref(GAME_DEFAULTS['werewolf'].enableThoughts)
 
 watch(gameType, (type) => {
+  if (type==='avalon') {
+    includeOberon.value=false
+    includeMordred.value=false
+    discussionRounds.value=1
+    customBudget.value=null
+    historyRounds.value=5
+  }
   const defaults = GAME_DEFAULTS[type] || {}
   playerCount.value = defaults.playerCount ?? 6
   enableThoughts.value = defaults.enableThoughts ?? false
@@ -354,13 +403,13 @@ async function launchGame() {
       body: JSON.stringify({
         gameType: gameType.value,
         playerCount: playerCount.value,
-        ...(!wolf.value ? { modelGood: modelGood.value, modelEvil: modelEvil.value } : {}),
+        ...(!bySeat.value ? { modelGood: modelGood.value, modelEvil: modelEvil.value } : {}),
         enableThoughts: enableThoughts.value,
         ...(gameType.value === 'secret-dictator' ? {
           winPolicies: WIN_POLICIES[gameLength.value],
           terms,
         } : {}),
-        ...(wolf.value ? wolfSettings() : {}),
+        ...(bySeat.value ? seatSettings() : {}),
       }),
     })
 
@@ -390,14 +439,14 @@ async function launchBattle() {
       body: JSON.stringify({
         gameType: gameType.value,
         playerCount: playerCount.value,
-        ...(!wolf.value ? { modelA: modelGood.value, modelB: modelEvil.value } : {}),
+        ...(!bySeat.value ? { modelA: modelGood.value, modelB: modelEvil.value } : {}),
         count: battleCount.value,
         enableThoughts: enableThoughts.value,
         ...(gameType.value === 'secret-dictator' ? {
           winPolicies: WIN_POLICIES[gameLength.value],
           terms: TERMS_PRESETS[termsKey.value],
         } : {}),
-        ...(wolf.value ? wolfSettings() : {}),
+        ...(bySeat.value ? seatSettings() : {}),
       }),
     })
 

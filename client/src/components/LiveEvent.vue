@@ -65,7 +65,20 @@ const content = computed(() => {
     case 'narrator':
       return `<span class="narrator-text">${esc(zh(e.message))}</span>`
 
+    case 'propose':
+    case 'speak':
+    case 'team_vote':
+    case 'team_approved':
+    case 'team_rejected':
+    case 'quest_result':
+    case 'assassination':
+      if (props.gameType==='avalon') {
+        const labels={propose:'提队',speak:'讨论',team_vote:'公开投票',team_approved:'组队通过',team_rejected:'组队否决',quest_result:'任务结算',assassination:'刺杀'}
+        return '<span class="live-label">'+labels[e.type]+'</span> '+esc(e.message || '')+(e.fallback?' · 规则代行':'')
+      }
+      return esc(e.message || '')
     case 'game_start': {
+      if (e.gameType==='avalon') return '<strong>阿瓦隆</strong> · '+e.players.length+' 位玩家已入座，身份保密。'
       const count = e.players?.length || '?'
       if (e.gameType === 'werewolf') {
         const roleList = (e.players || []).map(p => {
@@ -283,6 +296,7 @@ const content = computed(() => {
       return `<div class="live-error">模型错误: ${esc(zh(e.message))}</div>`
 
     case 'game_end': {
+      if (props.gameType==='avalon') return '<strong>终局</strong> '+esc(zh(e.winner))+' · '+esc(zh(e.reason))
       const isGood = e.winner === 'liberal' || e.winner === 'villager' || e.winner === 'civilian'
       const cls = isGood ? 'live-liberal' : 'live-fascist'
       return `<strong>对局结束</strong> - <span class="${cls}">${esc(zh(e.winner))}</span> 获胜！ (${esc(zh(e.reason))})`

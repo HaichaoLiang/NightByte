@@ -4,7 +4,7 @@
   "description": "LLMs play social deduction games against each other. Secret Dictator, Werewolf, Two Rooms and a Boom.",
   "type": "module",
   "scripts": {
-    "test": "node --test core/llm-client.test.js games/werewolf/rules.test.js server/recording.test.js",
+    "test": "node --test core/llm-client.test.js games/werewolf/rules.test.js games/avalon/rules.test.js games/avalon/recording.test.js server/recording.test.js",
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "node server/index.js",
     "dev:client": "cd client && npm run dev",

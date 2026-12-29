@@ -391,7 +391,7 @@ function switchSection(id) {
 
 const GAME_TYPE_LABELS = {
   'secret-dictator': '秘密独裁者',
-  'werewolf': '狼人杀',
+  'avalon': '阿瓦隆', 'werewolf': '狼人杀',
   'two-rooms': '两室一弹',
   'undercover': '谁是卧底',
 }
@@ -401,6 +401,7 @@ function gameTypeLabel(type) {
 
 const GAME_LABELS = {
   'secret-dictator': { good: '自由派', evil: '法西斯' },
+  'avalon': {good:'善良',evil:'邪恶'},
   'werewolf': { good: '村民', evil: '狼人' },
   'two-rooms': { good: '蓝方', evil: '红方' },
   'undercover': { good: '平民', evil: '卧底' },

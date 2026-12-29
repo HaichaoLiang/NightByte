@@ -56,6 +56,9 @@
 </template>
 
 <script setup>
+function escapeAvalon(text) {
+  return String(text).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+}
 import { computed } from 'vue'
 
 const props = defineProps({
@@ -106,6 +109,13 @@ const rounds = computed(() => {
     if (!r) continue
     if (!map.has(r)) map.set(r, { round: r, info: '', outcome: '', detail: '', lines: [] })
     const entry = map.get(r)
+    if (props.gameType==='avalon') {
+      if (e.type==='quest_result') entry.outcome=e.success?'liberal':'fascist'
+      if (['propose','team_rejected','team_approved','quest_result','assassination'].includes(e.type)) {
+        entry.lines.push(escapeAvalon(e.message || ''))
+      }
+      continue
+    }
 
     // Secret Dictator
     if (e.type === 'round_start') entry.info = `${e.president || ''} / ${e.chancellor || '?'}`

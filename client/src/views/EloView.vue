@@ -47,7 +47,7 @@ import EloTable from '../components/EloTable.vue'
 
 const GAME_TYPE_LABELS = {
   'secret-dictator': '秘密独裁者',
-  'werewolf': '狼人杀',
+  'avalon': '阿瓦隆', 'werewolf': '狼人杀',
   'two-rooms': '两室一弹',
   'undercover': '谁是卧底',
 }

@@ -20,11 +20,13 @@ setKeyLookup((providerId) => db.getProviderWithKey(providerId), db.resolveModel)
 
 // Game plugins
 import * as secretDictator from '../games/secret-dictator/index.js';
+import * as avalon from '../games/avalon/index.js';
 import * as werewolf from '../games/werewolf/index.js';
 import * as twoRooms from '../games/two-rooms/index.js';
 import * as undercover from '../games/undercover/index.js';
 
 const GAME_PLUGINS = {
+  [avalon.id]: avalon,
   [werewolf.id]: werewolf,
   [twoRooms.id]: twoRooms,
   [undercover.id]: undercover,
@@ -348,12 +350,24 @@ api.get('/games/:id/stream', (req, res) => {
 
 // Start a new game (returns gameId immediately)
 // Seat order is fixed before any role is drawn. Never send a faction mapping.
-function wolfConfig(body) {
-  if (body.gameType !== 'werewolf') return {}
+function seatConfig(body) {
+  const isAvalon = body.gameType === 'avalon'
+  if (!isAvalon && body.gameType !== 'werewolf') return {}
+  if (isAvalon && !Array.isArray(body.playerModels)) throw new Error('阿瓦隆须逐座选择模型')
   const { playerCount = 7, playerModels, variant, witchSelf, electMayor, intervalMs, names } = body
-  const config = { playerModels, variant, witchSelf, electMayor, intervalMs,
-    tokenBudget: body.tokenBudget ?? werewolf.defaultTokenBudget(playerCount), historyRounds: body.historyRounds ?? werewolf.defaultHistoryRounds }
-  werewolf.validateOptions({ ...config, playerCount, names })
+  const plugin = isAvalon ? avalon : werewolf
+  const config = { playerModels, intervalMs,
+    tokenBudget: body.tokenBudget ?? plugin.defaultTokenBudget(playerCount),
+    historyRounds: body.historyRounds ?? plugin.defaultHistoryRounds }
+  if (isAvalon) {
+    Object.assign(config, {
+      includeMordred:body.includeMordred, includeOberon:body.includeOberon,
+      discussionRounds:body.discussionRounds === undefined ? avalon.defaultConfig.discussionRounds : body.discussionRounds,
+      enableThoughts:body.enableThoughts === undefined ? avalon.defaultConfig.enableThoughts : body.enableThoughts,
+    })
+    if (body.tokenBudget===null || body.historyRounds===null) throw new Error('预算与历史轮次须为整数')
+  } else Object.assign(config,{variant,witchSelf,electMayor})
+  plugin.validateOptions({...config,playerCount,names})
   if (playerModels) {
     const enabled = db.listEnabledModels()
     const selected = playerModels.map(id => {
@@ -372,7 +386,7 @@ function wolfConfig(body) {
 api.post('/games/run', async (req, res) => {
   const {
     gameType = 'secret-dictator',
-    playerCount = 7,
+    playerCount = gameType==='avalon' ? avalon.defaultConfig.playerCount : 7,
     model = 'claude-sonnet-4-6',
     modelGood,
     modelEvil,
@@ -385,9 +399,9 @@ api.post('/games/run', async (req, res) => {
 
   console.log(`[game] New ${gameType}: model=${model}, modelGood=${modelGood}, modelEvil=${modelEvil}, players=${playerCount}`);
 
-  let wolfOptions
+  let seatOptions
   try {
-    wolfOptions = wolfConfig({ ...req.body, gameType, playerCount })
+    seatOptions = seatConfig({ ...req.body, gameType, playerCount })
   } catch (err) {
     return res.status(400).json({ error: err.message })
   }
@@ -432,7 +446,7 @@ api.post('/games/run', async (req, res) => {
 
   const gamePromise = runGame(plugin, {
     playerCount,
-    model: wolfOptions.playerModels?.[0] || model,
+    model: seatOptions.playerModels?.[0] || model,
     modelGood,
     modelEvil,
     names,
@@ -440,7 +454,7 @@ api.post('/games/run', async (req, res) => {
     enableThoughts,
     winPolicies,
     discussionRounds,
-    ...wolfOptions,
+    ...seatOptions,
     onStop: () => {
       clearInterval(saveInterval);
       activeGame.stopped = true;
@@ -498,7 +512,7 @@ api.post('/games/run', async (req, res) => {
 api.post('/games/battle', async (req, res) => {
   const {
     gameType = 'werewolf',
-    playerCount = 7,
+    playerCount = gameType==='avalon' ? avalon.defaultConfig.playerCount : 7,
     modelA,
     modelB,
     count = 10,
@@ -511,16 +525,16 @@ api.post('/games/battle', async (req, res) => {
   if (gameType === 'werewolf' && !req.body.playerModels) {
     return res.status(400).json({ error: '狼人杀批量对战需要按座号选择模型' });
   }
-  if (gameType !== 'werewolf' && (!modelA || !modelB)) {
+  if (gameType !== 'werewolf' && gameType !== 'avalon' && (!modelA || !modelB)) {
     return res.status(400).json({ error: '请选择两个模型' });
   }
   if (!Number.isInteger(count) || count < 2 || count > 50) {
     return res.status(400).json({ error: '对局数量应为 2 至 50 局' });
   }
 
-  let wolfOptions
+  let seatOptions
   try {
-    wolfOptions = wolfConfig({ ...req.body, gameType, playerCount })
+    seatOptions = seatConfig({ ...req.body, gameType, playerCount })
   } catch (err) {
     return res.status(400).json({ error: err.message })
   }
@@ -542,8 +556,8 @@ api.post('/games/battle', async (req, res) => {
   for (let i = 0; i < count; i++) {
     // Other games alternate factions; Werewolf draws a fresh deck each game.
     const sides = i % 2 === 0 ? [modelA, modelB] : [modelB, modelA];
-    const models = wolfOptions.playerModels
-      ? { model: wolfOptions.playerModels[0] }
+    const models = seatOptions.playerModels
+      ? { model: seatOptions.playerModels[0] }
       : { model: sides[0], modelGood: sides[0], modelEvil: sides[1] };
 
     const emitter = new EventEmitter();
@@ -566,7 +580,7 @@ api.post('/games/battle', async (req, res) => {
       terms,
       winPolicies,
       discussionRounds,
-      ...wolfOptions,
+      ...seatOptions,
       onStop: () => {
         clearInterval(saveInterval);
         activeGame.stopped = true;
@@ -706,6 +720,8 @@ api.delete('/games', (req, res) => {
 api.get('/games/:id/sessions', (req, res) => {
   const active = activeGames.get(req.params.id);
   
+  // Never expose Avalon private clues or unredacted in-flight decisions.
+  if (active?.gameRef?.gameType==='avalon') return res.json({sessions:{}, players:[]})
   // Try live sessions first
   const liveSessions = getGameSessions(req.params.id);
   if (Object.keys(liveSessions).length > 0) {

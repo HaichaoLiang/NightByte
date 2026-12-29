@@ -129,7 +129,7 @@
             </td>
             <td class="center">{{ g.player_count || g.players?.length || '?' }}</td>
             <td class="center">{{ g.rounds || '?' }}</td>
-            <td><strong :class="g.winner && g.winner !== 'draw' ? (isWinnerGood(g) ? 'good-win' : 'evil-win') : ''">{{ g.winner ? zh(g.winner) : zh(g.status) }}</strong></td>
+            <td><strong :class="g.winner && g.winner !== 'draw' ? (isWinnerGood(g) ? 'good-win' : 'evil-win') : ''">{{ g.game_type==='avalon' && g.winner==='evil' ? '邪恶' : g.winner ? zh(g.winner) : zh(g.status) }}</strong></td>
             <td class="date-cell">{{ formatDate(g.created_at) }}</td>
             <td><router-link :to="'/game/'+g.id" class="watch-link" @click.stop>{{ g.status==='running' ? '直播' : g.status==='error' ? '记录' : '回放' }} ▶</router-link></td>
             <td v-if="!isStatic" class="action-cell">
@@ -233,6 +233,7 @@ if (typeof document !== 'undefined') {
 
 const FACTION_LABELS = {
   'secret-dictator': { good: '自由派', evil: '法西斯' },
+  'avalon': {good:'善良',evil:'邪恶'},
   'werewolf': { good: '村民', evil: '狼人' },
   'two-rooms': { good: '蓝方', evil: '红方' },
   'undercover': { good: '平民', evil: '卧底' },
@@ -242,7 +243,7 @@ const WINNER_LABELS = {
   liberal: '自由派获胜',
   fascist: '法西斯获胜',
   villager: '村民获胜',
-  werewolf: '狼人获胜',
+  avalon:'阿瓦隆', werewolf: '狼人获胜',
   blue: '蓝队获胜',
   red: '红队获胜',
   civilian: '平民获胜',
@@ -252,7 +253,7 @@ const WINNER_LABELS = {
 
 const GAME_TYPE_LABELS = {
   'secret-dictator': '秘密独裁者',
-  'werewolf': '狼人杀',
+  'avalon': '阿瓦隆', 'werewolf': '狼人杀',
   'two-rooms': '两室一弹',
   'undercover': '谁是卧底',
 }
@@ -263,8 +264,8 @@ function gameTypeLabel(type) {
 
 function getModels(g) {
   const players = g.players || []
-  const goodParties = ['liberal', 'villager', 'blue', 'civilian']
-  const evilParties = ['fascist', 'werewolf', 'red', 'undercover']
+  const goodParties = ['good','liberal', 'villager', 'blue', 'civilian']
+  const evilParties = ['evil','fascist', 'werewolf', 'red', 'undercover']
 
   const side = (parties, fallback) => {
     const ids = players.filter(p => parties.includes(p.party || p.team) && p.model).map(p => p.model)
@@ -276,7 +277,7 @@ function getModels(g) {
 }
 
 function isWinnerGood(g) {
-  return ['liberal', 'villager', 'blue', 'civilian'].includes(g.winner)
+  return ['good','liberal', 'villager', 'blue', 'civilian'].includes(g.winner)
 }
 
 function factionClass(g, side) {

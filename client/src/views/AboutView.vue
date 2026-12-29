@@ -42,6 +42,7 @@ import { shallowRef } from 'vue'
 import { isStatic } from '../composables/useApi'
 const selected = shallowRef(null)
 const games = [
+  { id:'avalon', title:'阿瓦隆', summary:'圆桌组队', rules:'5–10 人隐藏身份。队长轮换提队，全员过半同意才出发。连续五次否决或三次任务失败则邪恶胜。三次成功后刺客猜错梅林，善良获胜。任务只公开失败票数。' },
   { id: 'werewolf', title: '狼人杀', summary: '昼夜推理', rules: '5–12 人独立入座、随机发牌。先完成首夜，8 人起默认在公布死讯前竞选警长。警长决定发言方向，放逐票重 1.5。狼人可自爆。好人清狼获胜，狼人消灭所有神职或所有平民获胜。9 人可加入守卫，12 人可开启狼王局。' },
   { id: 'undercover', title: '谁是卧底', summary: '词语辨析', rules: '四人中三人拥有同一个词，一人拿到相近的词。每轮依次描述、讨论、投票。平民需要找出卧底，卧底要坚持到只剩两人。' },
   { id: 'two-rooms', title: '两室一弹', summary: '阵营协作', rules: '两室分别选队长、交换人质。第三次交换后，总统和爆破手同房则红队胜，分房则蓝队胜。口头声明可以作假，系统展示的身份信息可信。' },

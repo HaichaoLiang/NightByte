@@ -24,6 +24,9 @@
           <span class="status-value">{{ state.electionTracker }}/3</span>
         </div>
       </template>
+      <template v-else-if="state.gameType === 'avalon'">
+        <div class="status-item">全员表决 · 过半通过</div>
+      </template>
       <!-- Werewolf stats -->
       <template v-else-if="state.gameType === 'werewolf'">
         <div class="status-item">
@@ -127,14 +130,14 @@ const statusText = computed(() => {
 
 const WINNER_LABELS = {
   liberal: '自由派获胜', fascist: '法西斯获胜',
-  villager: '村民获胜', werewolf: '狼人获胜',
+  good:'善良获胜', evil:'邪恶获胜', villager: '村民获胜', werewolf: '狼人获胜',
   blue: '蓝队获胜', red: '红队获胜',
   civilian: '平民获胜', undercover: '卧底获胜',
   draw: '平局',
 }
 
 const isGoodWinner = computed(() =>
-  ['liberal', 'villager', 'blue', 'civilian'].includes(props.state.winner)
+  ['good','liberal', 'villager', 'blue', 'civilian'].includes(props.state.winner)
 )
 
 const winnerLabel = computed(() =>
@@ -143,6 +146,7 @@ const winnerLabel = computed(() =>
 
 const FACTION_LABELS = {
   'secret-dictator': { good: '自由派', evil: '法西斯' },
+  'avalon': {good:'善良',evil:'邪恶'},
   'werewolf': { good: '村民', evil: '狼人' },
   'two-rooms': { good: '蓝方', evil: '红方' },
   'undercover': { good: '平民', evil: '卧底' },
@@ -158,8 +162,8 @@ const matchup = computed(() => {
   let evilModel = s.evilModel
 
   if (!goodModel && s.players?.length) {
-    const goodParties = ['liberal', 'villager', 'blue', 'civilian']
-    const evilParties = ['fascist', 'werewolf', 'red', 'undercover']
+    const goodParties = ['good','liberal', 'villager', 'blue', 'civilian']
+    const evilParties = ['evil','fascist', 'werewolf', 'red', 'undercover']
     for (const p of s.players) {
       if (goodParties.includes(p.party || p.team) && !goodModel) goodModel = p.model
       if (evilParties.includes(p.party || p.team) && !evilModel) evilModel = p.model

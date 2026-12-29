@@ -1,0 +1,291 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { runGame } from '../../core/game-runner.js'
+import { setKeyLookup } from '../../core/llm-client.js'
+import * as plugin from './index.js'
+import { applyTeamVote, resolveQuest, failsRequired, questSize } from './engine.js'
+import { vision, party, lineup, questSizes } from './roles.js'
+import { instructions, validateReply, prompt, outputLimit } from './prompts.js'
+import { buildFrames, assignCast, awards, situation } from '../../client/src/utils/avalonRecording.js'
+
+const matrix=[
+  [5,3,2, [2,3,2,3,3]],
+  [6,4,2, [2,3,4,3,4]],
+  [7,4,3, [2,3,3,4,4]],
+  [8,5,3, [3,4,4,5,5]],
+  [9,6,3, [3,4,4,5,5]],
+  [10,6,4,[3,4,4,5,5]],
+]
+for (const [n,good,evil,sizes] of matrix) {
+  test(n+' 人：身份配额、扩展组合、任务人数和所需失败数',()=>{
+    assert.deepEqual(questSizes(n),sizes)
+    assert.deepEqual(sizes.map((_,q)=>questSize(n,q)),sizes)
+    assert.deepEqual(sizes.map((_,q)=>failsRequired(n,q)), [1,1,1,n>=7?2:1,1])
+    const expected=['merlin','percival',...Array(good-2).fill('loyal'),'assassin','morgana']
+    for (const includeMordred of [false,true]) for (const includeOberon of [false,true]) {
+      const opts={playerCount:n,includeMordred,includeOberon}
+      const extras=[...(includeMordred?['mordred']:[]),...(includeOberon?['oberon']:[])]
+      if ((includeOberon && n<7) || extras.length>evil-2) {
+        assert.throws(()=>plugin.setup(opts),/仅|不足/)
+      } else {
+        assert.deepEqual(lineup(n,opts).sort(),[...expected,...extras,...Array(evil-2-extras.length).fill('minion')].sort())
+      }
+    }
+  })
+}
+
+test('9 人默认值、逐座模型、品牌重名和密钥渠道前缀',()=>{
+  const models=['openai/gpt-5','claude-opus','claude-sonnet','glm-4','qwen','kimi','gemini','deepseek','grok']
+  const game=plugin.setup({playerModels:models})
+  assert.deepEqual(game.players.map(p=>p.model),models)
+  assert.deepEqual(game.players.slice(1,3).map(p=>p.name),['Claude · 2号','Claude · 3号'])
+  assert.equal(game.historyRounds,5)
+  assert.equal(plugin.defaultTokenBudget(9),4_000_000)
+  assert.equal(outputLimit('kimi-k3'),6144)
+  assert.equal(outputLimit('glm-5.1'),2048)
+  const cast=assignCast(game.players)
+  assert.equal(new Set(cast.map(p=>p.label)).size,9)
+})
+
+for (const [key,invalid] of Object.entries({
+  playerCount:[4,11,'9',5.3,NaN,null],
+  playerModels:[null,[],Array(5).fill(' '),new Array(5),['a','b','c','d',3]],
+  names:[[],['a','b','c','d',' a '],['a','b','c','d',''],Array(6).fill('x')],
+  tokenBudget:[0,1.2,-1,null],intervalMs:[-1,1.1,60001],historyRounds:[0,16,2.2],
+  discussionRounds:[2,-1,'1',false],includeMordred:[1],includeOberon:['yes'],enableThoughts:[0],model:[''],
+})) {
+  test('建局强校验 '+key,()=>{
+    for (const x of invalid) assert.throws(()=>plugin.setup({playerCount:5,[key]:x}),/[\u4e00-\u9fff]/)
+  })
+}
+
+test('角色视野逐席校验：梅林看不到莫德雷德，奥伯伦双向隔离，派西维尔不分真假',()=>{
+  const game=plugin.setup({playerCount:10,includeMordred:true,includeOberon:true})
+  const roles=['morgana','percival','assassin','merlin','mordred','oberon','loyal','loyal','loyal','loyal']
+  const expected=[[3,5],[1,4],[1,5],[1,3,6],[1,3],[],[],[],[],[]]
+  for (const [i,p] of game.players.entries()) Object.assign(p,{role:roles[i],party:party(roles[i])})
+  for (const [i,ids] of expected.entries()) {
+    assert.deepEqual(vision(game.players,i),ids)
+    const clue=instructions(game,i).split('\n')[1]
+    assert.deepEqual([...clue.matchAll(/(\d+)号/g)].map(m=>Number(m[1])),ids)
+    assert(!game.history.includes(clue))
+  }
+  const standard=lineup(7).map(role=>({role,party:party(role)}))
+  assert.deepEqual(vision(standard,6),[5,6])
+})
+
+function scripted(g,i,t) {
+  const action=t.actions[0]
+  const reply={action,message:'我看这车可以。'}
+  if (action==='propose') reply.targets=g.players.map(p=>p.index+1).slice(0,t.size)
+  if (action==='assassinate') reply.target=g.players.find(p=>p.role==='loyal').index+1
+  return reply
+}
+const simulate = (decide=scripted,options={})=>runGame(plugin,{playerCount:5,decide,...options})
+const failCrew = (g,i,t)=>{
+  if (t.kind==='propose') return {action:'propose',message:'发车',targets:g.players.slice().sort((a,b)=>a.party.localeCompare(b.party)).slice(0,t.size).map(p=>p.index+1)}
+  return t.kind==='quest' && g.players[i].party==='evil' ? {action:'quest_fail'} : scripted(g,i,t)
+}
+
+for (const hit of [true,false]) test('三次成功，刺客'+(hit?'命中':'未命中'),async()=>{
+  const events=[]
+  const game=await simulate((g,i,t)=>{
+    if (t.kind==='assassinate' && hit) return {action:'assassinate',target:g.players.findIndex(p=>p.role==='merlin')+1,message:'就选他。'}
+    return scripted(g,i,t)
+  },{onEvent:e=>events.push(e)})
+  assert.equal(game.winner,hit?'evil':'good')
+  assert.equal(game.winReason,hit?'assassination_hit':'assassination_miss')
+  assert.equal(game.round,3)
+  assert.equal(events.at(-2).type,'assassination')
+  assert.deepEqual(events.filter(e=>e.type==='quest_result').map(e=>e.round),[1,2,3])
+  assert.equal(events[0].players[0].role,undefined)
+  assert(events.at(-1).players.every(p=>p.role && p.party && p.model))
+})
+test('三次任务失败立即结束且任务票永不归因',async()=>{
+  const events=[]
+  const game=await simulate(failCrew,{onEvent:e=>events.push(e)})
+  assert.equal(game.winReason,'three_failed_quests')
+  assert.equal(game.winner,'evil')
+  assert(!events.some(e=>e.type==='assassination'))
+  for (const q of game.questResults) assert(q.failCount>=1)
+  for (const data of [events,game.log,game.history,game.questResults,buildFrames(events)]) {
+    assert.doesNotMatch(JSON.stringify(data),/quest_fail|quest_success|ballots|"assassin":/)
+  }
+})
+test('平票否决，五次同任务否决，队长逐次轮换',async()=>{
+  const g=await simulate((g,i,t)=>t.kind==='team_vote'?{action:i<3?'approve':'reject',message:'意见'}:scripted(g,i,t),
+    {playerCount:6,discussionRounds:0})
+  assert.equal(g.winReason,'five_rejections')
+  assert.equal(g.round,1)
+  assert.equal(g.winner,'evil')
+  assert(!g.log.some(e=>e.type==='speak'))
+  const leaders=g.log.filter(e=>e.type==='propose').map(e=>g.players.findIndex(p=>p.name===e.leader))
+  assert.equal(leaders.length,5)
+  for (let i=1;i<5;i++) assert.equal(leaders[i],(leaders[i-1]+1)%6)
+})
+
+for (const [n,fails,success] of [[6,1,false],[7,1,true],[7,2,false]]) test(n+' 人第四任务 '+fails+' 张失败票',async()=>{
+  const g=await simulate((g,i,t)=>{
+    if (t.kind==='propose') return failCrew(g,i,t)
+    if (t.kind==='quest' && (g.round===2 || (g.round===4 && g.team.indexOf(i)<fails))) return failCrew(g,i,t)
+    return scripted(g,i,t)
+  },{playerCount:n})
+  assert.equal(g.questResults[3].failCount,fails)
+  assert.equal(g.questResults[3].success,success)
+})
+test('善良失败票强制成功；投票必须每人一票',()=>{
+  const g=plugin.setup({playerCount:5})
+  g.team=g.players.filter(p=>p.party==='good').slice(0,2).map(p=>p.index)
+  assert(resolveQuest(g,[false,false]).success)
+  assert.throws(()=>applyTeamVote(g,[{voter:1,approve:true}]),/投票/)
+})
+
+test('组队表决冻结消息与历史，收齐前不亮票，讨论从下家开始',async()=>{
+  const seen=[],order=[]
+  const game=await simulate((g,i,t)=>{
+    if (t.kind==='discuss' && g.round===1) order.push((i-g.leader+5)%5)
+    if (t.kind==='team_vote' && g.round===1) {
+      assert(!g.log.some(e=>e.type==='team_vote'))
+      seen.push(prompt(g,i,t))
+      return {action:'approve',message:'本轮表决暗记'+i}
+    }
+    return scripted(g,i,t)
+  })
+  assert.deepEqual(order,[1,2,3,4,0])
+  assert.equal(seen.length,5)
+  assert(!seen[1].includes('本轮表决暗记'))
+  assert.equal(game.log.filter(e=>e.type==='team_vote'&&e.round===1).length,5)
+})
+
+test('严格 JSON 标号验证，纠错原因不采信发言座号，字数按码点',()=>{
+  const proposal={actions:['propose'],size:2,count:5}
+  for (const targets of [[1,1],[1,6],['1',2],[1,1.2],[0,1],[1],[1,2,3],undefined]) {
+    assert.throws(()=>validateReply({action:'propose',targets,message:'我选1、2号'},proposal),e=>!!e.correction)
+  }
+  assert.throws(()=>validateReply('我投 2 号 {"action":"approve"}',{actions:['approve']}),/JSON/)
+  assert.throws(()=>validateReply({action:'quest_fail'},{actions:['quest_success']}),/action/)
+  for (const target of [0,1,6,'2',null]) assert.throws(()=>validateReply({action:'assassinate',target,message:'2号'},{actions:['assassinate'],count:5,seat:1}))
+  for (const [action,limit] of Object.entries({propose:200,speak:250,approve:50,reject:50,assassinate:200})) {
+    const reply=validateReply({action,targets:[1,2],target:2,message:'🌙'.repeat(300),thought:'想'.repeat(60)},{...proposal,seat:1,actions:[action]})
+    assert.equal(Array.from(reply.message).length,limit)
+    assert.equal(Array.from(reply.thought).length,50)
+  }
+  assert.throws(()=>validateReply({action:'speak',message:'我发誓'},{actions:['speak']}))
+  assert.deepEqual(validateReply({action:'quest_fail',message:'1号秘密票',thought:'票型'},{actions:['quest_fail']}),{action:'quest_fail'})
+})
+
+test('模型失败时按规定代提、否决、成功、刺杀；代行事件有标记',async()=>{
+  const g=await simulate(()=>null)
+  assert.equal(g.winReason,'five_rejections')
+  for (const e of g.log.filter(e=>e.type==='propose')) {
+    const captain=g.players.findIndex(p=>p.name===e.leader)
+    const expected=[captain,...g.players.map(p=>p.index).filter(i=>i!==captain).slice(0,1)].sort((a,b)=>a-b)
+    assert.deepEqual(e.team,expected.map(i=>g.players[i].name))
+    assert(e.fallback)
+  }
+  assert(g.log.some(e=>e.type==='model_pass'))
+  const end=await simulate((g,i,t)=>{
+    if (['quest','assassinate'].includes(t.kind)) return null
+    if (t.kind==='discuss' && g.players[i].role==='assassin') {
+      const last=g.players.findLast(p=>p.party==='good')
+      return {action:'speak',message:'我怀疑'+(last.index+1)+'号。'}
+    }
+    return scripted(g,i,t)
+  })
+  assert(end.questResults.every(q=>q.success && !q.failCount))
+  assert.equal(end.assassination,end.players.findLast(p=>p.party==='good').index)
+  assert(buildFrames(end.log).some(e=>e.type==='quest_result' && e.fallback))
+})
+test('最坏 81 阶段小于 90，进入第五次提队后正常终局',async()=>{
+  let phases=0
+  const counted={...plugin,getCurrentPhase(g){phases++;return plugin.getCurrentPhase(g)}}
+  const game=await runGame(counted,{playerCount:9,decide:(g,i,t)=>{
+    if (t.kind==='team_vote' && g.rejections<4) return {action:'reject',message:'再换一车'}
+    if ([2,4].includes(g.round)) return failCrew(g,i,t)
+    return scripted(g,i,t)
+  }})
+  assert.equal(phases,81)
+  assert.equal(game.round,5)
+  assert.equal(game.questResults.length,5)
+  assert.equal(game.winReason,'assassination_miss')
+  assert.equal(game.log.filter(e=>e.type==='propose').length,25)
+})
+for (const [n] of matrix) test(n+' 人随机脚本全局终止',async()=>{
+  const game=await simulate((g,i,t)=>{
+    if (t.kind==='team_vote' && Math.random()<.48) return {action:'reject',message:'我不信'}
+    if (t.kind==='quest' && Math.random()<.6) return failCrew(g,i,t)
+    return scripted(g,i,t)
+  },{playerCount:n})
+  assert(['evil','good'].includes(game.winner))
+  assert(game.round<=5)
+  assert.notEqual(game.winReason,'max_rounds')
+})
+test('回放不提前展示身份、不保留诊断帧和个人任务票，规则代行可见',()=>{
+  const players=plugin.setup().players
+  const frames=buildFrames([
+    {type:'game_start',players},{type:'provider_attempt_error',message:'诊断'},
+    {type:'propose',player:'A',message:'提队',fallback:true},
+    {type:'quest_fail',player:'A'},
+    {type:'quest_result',player:'A',action:'quest_fail',team:['A','B'],failCount:1,success:false},
+    {type:'game_end',players,winner:'evil'},
+  ])
+  assert.deepEqual(frames.map(f=>f.type),['game_start','propose','quest_result','game_end'])
+  assert.doesNotMatch(JSON.stringify(frames.slice(0,-1)),/"role"|"party"|quest_fail|诊断/)
+  assert(frames[1].fallback)
+  assert(frames.at(-1).players.every(p=>p.role))
+  assert.equal(situation(frames).quests.length,1)
+  const medals=awards(frames,players,'good')
+  assert(!medals.some(([key])=>key==='最佳演员'))
+  assert(!JSON.stringify(medals).includes('0 分'))
+})
+
+test('任务前公开表决一次亮全，任务票不参与模型独白，角色独白默认关闭',async()=>{
+  const events=[]
+  const g=await simulate((g,i,t)=>({...scripted(g,i,t),thought:'我想听听大家怎么说。'}),{onEvent:e=>events.push(e)})
+  const frames=buildFrames(events)
+  assert.equal(frames.find(e=>e.type==='team_vote').votes.length,5)
+  assert(!frames.some(e=>e.thought))
+  assert(g.questResults.every(result=>!result.votes))
+})
+
+test('公开奖项：胜方队长、善胜不颁演员，多数人质疑后失去演员资格',()=>{
+  const players=['A','B','C','D','E'].map((name,i)=>({name,party:i<3?'good':'evil'}))
+  const recap=[
+    {type:'quest_result',leader:'B',success:true},
+    {type:'quest_result',leader:'B',success:true},
+    {type:'speak',player:'C',message:'我怀疑4号'},
+    {type:'speak',player:'B',message:'我怀疑4号'},
+    {type:'speak',player:'A',message:'我怀疑4号'},
+  ]
+  const good=awards(recap,players,'good')
+  assert.equal(good[0][1].name,'B')
+  assert.equal(good[1][1].name,'B')
+  assert.equal(good.length,2)
+  assert.equal(awards(recap,players,'evil')[2][1].name,'E')
+  assert.equal(awards([...recap,...recap.slice(2).map(e=>({...e,message:'我怀疑5号'}))],players,'evil').length,2)
+})
+
+test('同渠道相同版本的多席位使用序号，品牌与造型稳定；角色揭晓可倒退',()=>{
+  const players=Array.from({length:5},(_,index)=>({name:'代号'+index,model:'lab/gpt-5'}))
+  const cast=assignCast(players)
+  assert.equal(cast[1].label,cast[0].label+'·2')
+  assert.equal(new Set(cast.map(p=>p.label)).size,5)
+  assert.deepEqual(cast[0].style,cast[1].style)
+  const end=players.map((p,index)=>({...p,role:lineup(5)[index]}))
+  const frames=buildFrames([{type:'game_start',players:end},{type:'game_end',players:end}])
+  assert(frames[1].players[0].role)
+  assert(!frames[0].players[0].role)
+})
+
+test('规则代行：无有效怀疑时选择最小善良座号，同分同理，不统计别人的发言',()=>{
+  const game=plugin.setup({playerCount:7})
+  const assassin=game.players.find(p=>p.role==='assassin')
+  const seats=game.players.filter(p=>p.party==='good').map(p=>p.index+1)
+  const suspicion=(player,target)=>({type:'speak',player,message:'我怀疑'+target+'号。'})
+  game.log.push(suspicion('其他人',seats[2]))
+  assert.equal(plugin.fallbackTarget(game,assassin.index),seats[0])
+  game.log.push(suspicion(assassin.name,seats[2]),suspicion(assassin.name,seats[1]))
+  assert.equal(plugin.fallbackTarget(game,assassin.index),seats[1])
+  game.log.push({type:'speak',player:assassin.name,message:seats[2]+'号很像梅林'})
+  assert.equal(plugin.fallbackTarget(game,assassin.index),seats[2])
+})

@@ -26,6 +26,20 @@
         <LiveFeed :events="isLive ? liveEvents : logs" :running="false" gameType="werewolf" />
       </details>
     </template>
+    <template v-else-if="(isLive ? sseState.gameType : game?.game_type) === 'avalon'">
+      <AvalonStage :game-id="id" :finished="!isLive || sseState.status === 'finished'" :events="isLive ? liveEvents : logs" :live="isLive" />
+      <div v-if="isLive" class="game-controls">
+        <button v-if="sseState.status === 'running'" class="btn-warning btn-large" @click="pause">暂停比赛</button>
+        <button v-if="sseState.status === 'paused'" class="btn-primary btn-large" @click="resume">继续比赛</button>
+        <button v-if="['running','paused'].includes(sseState.status)" class="btn-danger btn-large" @click="stop">结束比赛</button>
+      </div>
+      <details>
+        <summary>公开记录与接口诊断</summary>
+        <StatusBar :state="isLive ? sseState : finishedState" />
+        <RoundCards :events="isLive ? liveEvents : logs" :currentRound="isLive ? sseState.round : 0" gameType="avalon" />
+        <LiveFeed :events="isLive ? liveEvents : logs" :running="false" gameType="avalon" />
+      </details>
+    </template>
     <!-- LIVE MODE -->
     <template v-else-if="isLive">
       <div class="detail-header">
@@ -94,6 +108,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useGameSSE } from '../composables/useGameSSE'
 import { fetchGame, fetchGameLogs, isStatic } from '../composables/useApi'
 import { formatTokens } from '../utils/format'
+import AvalonStage from '../components/AvalonStage.vue'
 import WolfStage from '../components/WolfStage.vue'
 import StatusBar from '../components/StatusBar.vue'
 import LiveFeed from '../components/LiveFeed.vue'
@@ -251,7 +266,7 @@ const finishedState = computed(() => {
     status: 'finished',
     gameType: g.game_type || 'secret-dictator',
     gameId: g.id,
-    round: g.rounds || 0,
+    round: g.rounds || (g.game_type==='avalon' ? logs.value.at(-1)?.round : 0) || 0,
     winner: g.winner,
     players,
     roomACount,

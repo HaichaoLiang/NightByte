@@ -1,4 +1,6 @@
 const labels = {
+  avalon:'阿瓦隆', five_rejections:'五次否决', three_failed_quests:'三次任务失败',
+  assassination_hit:'刺客命中梅林', assassination_miss:'梅林逃过刺杀',
   guard: '守卫', wolf_king: '狼王', gods_eliminated: '神职全部出局',
   civilians_eliminated: '平民全部出局', wolves_eliminated: '狼人全部出局',
   defense: '辩护', analysis: '分析', pass: '过', attack: '质疑', ja: '赞成', nein: '反对',

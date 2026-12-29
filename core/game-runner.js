@@ -109,7 +109,9 @@ export async function runGame(gamePlugin, options = {}) {
       type: 'game_start', tokenBudget: budget,
       gameId: game.id,
       gameType: gamePlugin.id,
-      players: game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
+      players: game.privateSessions
+        ? game.players.map(({name,model,alive})=>({name,model,alive}))
+        : game.players.map(p => ({ name: p.name, alive: p.alive, role: p.role, party: p.party, team: p.team, model: p.model, word: p.word })),
     });
 
     // Safety limit: count actual game rounds, not phase iterations
@@ -197,10 +199,21 @@ export async function runGame(gamePlugin, options = {}) {
 
     if (game.winReason === 'max_rounds' && game.round > maxRounds) game.round = maxRounds;
     game.tokenUsage = getTokenUsage(game.id);
-    game.sessions = getGameSessions(game.id); // Save sessions for prompt inspector
+    const sessions = getGameSessions(game.id);
+    game.sessions = game.privateSessions ? {} : sessions;
     // Persist the bounded session window, summary, and cumulative token totals.
     game.sessionStats = {};
-    for (const [key, session] of Object.entries(game.sessions)) {
+    for (const [key, session] of Object.entries(sessions)) {
+      if (game.privateSessions) {
+        // Attribute usage without persisting prompts, identities or ballot-specific keys.
+        const seat = key.match(/^(?:player|sealed):([0-9]+)(?::|$)/)?.[1];
+        if (seat===undefined) continue;
+        const row = game.sessionStats['player:'+seat+':usage'] ??= {tokens:{}};
+        for (const [field,total] of Object.entries(session.tokens)) {
+          row.tokens[field] = (row.tokens[field] || 0)+total;
+        }
+        continue;
+      }
       game.sessionStats[key] = {
         systemPrompt: session.systemPrompt,
         messages: session.messages,
@@ -212,6 +225,7 @@ export async function runGame(gamePlugin, options = {}) {
 
     onEvent({
       type: 'game_end',
+      ...(game.privateSessions ? {players:game.players.map(({name,model,role,party})=>({name,model,role,party}))} : {}),
       estimated: !!game.tokenUsage.estimated,
       tokensUsed: (game.tokenUsage.totalSent || game.tokenUsage.input) + game.tokenUsage.output,
       tokenBudget: budget,

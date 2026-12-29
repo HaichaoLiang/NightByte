@@ -282,7 +282,8 @@ function writeGame(db, game) {
     rounds: game.round,
     winner: game.winner,
     winReason: game.winReason,
-    players: JSON.stringify(game.players.map(p => ({
+    players: JSON.stringify(game.players.map(p => game.gameType==='avalon' && game.phase!=='done'
+      ? {name:p.name, model:p.model, alive:p.alive} : ({
       name: p.name, role: p.role, party: p.party, team: p.team, model: p.model, alive: p.alive,
     }))),
     terms: JSON.stringify(game.terms || null),
@@ -344,8 +345,8 @@ export function getGameLogs(id) {
 }
 
 // Winner labels per game type
-const GOOD_WINNERS = ['liberal', 'villager', 'blue', 'civilian'];
-const EVIL_WINNERS = ['fascist', 'werewolf', 'red', 'undercover'];
+const GOOD_WINNERS = ['good', 'liberal', 'villager', 'blue', 'civilian'];
+const EVIL_WINNERS = ['evil', 'fascist', 'werewolf', 'red', 'undercover'];
 
 export function filterModels(conditions, params, excludeModels) {
   for (const model of excludeModels) {
@@ -382,7 +383,7 @@ export function getStats(gameType, { savedOnly = false, excludeModels = [] } = {
   `).all(...params);
 
   const byModelRaw = db.prepare(`
-    SELECT model_good, model_evil, winner, CASE WHEN game_type = 'werewolf' THEN players END AS roster, COUNT(*) as count
+    SELECT model_good, model_evil, winner, CASE WHEN game_type IN ('werewolf','avalon') THEN players END AS roster, COUNT(*) as count
     FROM games WHERE ${where}
     GROUP BY model_good, model_evil, winner, roster
   `).all(...params);
@@ -405,8 +406,9 @@ export function getStats(gameType, { savedOnly = false, excludeModels = [] } = {
       const ids = players.filter(p => p.party === party && p.model).map(p => p.model);
       return new Set(ids.length ? ids : [fallback]);
     };
-    const good = side('villager', mGood);
-    const evil = side('werewolf', mEvil);
+    const avalon = row.winner === 'good' || row.winner === 'evil';
+    const good = side(avalon ? 'good' : 'villager', mGood);
+    const evil = side(avalon ? 'evil' : 'werewolf', mEvil);
     // Repeated seats on one side count once. A model playing both sides
     // has no single outcome against its opponents in this game.
     if (goodWon || evilWon) {
