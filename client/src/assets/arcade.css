@@ -101,6 +101,7 @@ body{
   .app .game-selector .game-card{flex-direction:column;min-width:0}
 }
 .app .cast{display:block;width:100%;aspect-ratio:1;image-rendering:pixelated;background:url('./covers.png') 0 0/200% auto;filter:none}
+.app .cast.avalon{background:url('./avalon.webp') center 6%/cover no-repeat}
 .app .cast.two-rooms{background-position:100% 0}
 .app .cast.undercover{background-position:0 100%}
 .app .cast.secret-dictator{background-position:100% 100%}
