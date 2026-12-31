@@ -2,7 +2,7 @@ import { ProviderFailure, BudgetExceeded } from '../../core/game-limits.js'
 import { setTimeout as wait } from 'node:timers/promises'
 import * as engine from './engine.js'
 import { monologue, neutralNote } from './monologue.js'
-import { decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
+import { normalizeAnalysis, decide, speechLimits, thoughtLimit, reasonLimit } from './prompts.js'
 import { roleNames } from './roles.js'
 export { defaultTokenBudget, defaultHistoryRounds } from './budget.js'
 export { validateOptions } from './engine.js'
@@ -13,7 +13,7 @@ export const description = '5–12 人随机抽牌，首夜后竞选警长，狼
 export const defaultConfig = {
   playerCount: 7,
   model: 'claude-sonnet-4-6',
-  enableThoughts: false,
+  enableThoughts: true,
   discussionRounds: 1,
   winCondition: 'edge',
 }
@@ -53,7 +53,7 @@ export function setup(options = {}) {
   const count = options.playerCount ?? defaultConfig.playerCount
   engine.validateOptions({ ...options, playerCount:count })
   const names = options.names?.slice(0,count) ?? seatNames(options,count)
-  const game = engine.createGame(names, { ...options, playerCount: count })
+  const game = engine.createGame(names, { enableThoughts:defaultConfig.enableThoughts, ...options, playerCount: count })
   game.decide = options.decide || decide
   return game
 }
@@ -162,6 +162,12 @@ class Referee {
       this.emit('thought', {
         player:actor.name, kind, thought:thought || neutralNote, source:thought ? 'thought' : 'neutral',
       })
+    }
+    if (g.enableThoughts && !reply.modelFailed && reply.analysis) {
+      const data = normalizeAnalysis(reply.analysis,g.players.length)
+      if (data.suspect || data.trust || data.plan) {
+        this.emit('analysis',{player:actor.name, kind, ...data})
+      }
     }
     if (reply.muted) {
       const message = actor.name+' 发言超时，本次禁言。'

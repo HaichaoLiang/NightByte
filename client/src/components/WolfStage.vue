@@ -8,7 +8,7 @@ const coverNotices = new WeakMap()
 import { inject, onBeforeUnmount } from 'vue'
 import { routerKey } from 'vue-router'
 import { computed, ref, watch, onUnmounted, onMounted, nextTick } from 'vue'
-import { buildFrames, assignCast, faction, wolf, subtitles, situation, awards } from '../utils/wolfRecording'
+import { consistencyLabels, buildFrames, assignCast, faction, wolf, subtitles, situation, awards } from '../utils/wolfRecording'
 import { exportCover } from '../utils/recordingCover'
 import MonologueBubble from './MonologueBubble.vue'
 import { zh } from '../utils/zh'
@@ -32,7 +32,7 @@ const introSeconds = ref(3)
 const speed = ref(1)
 const clean = ref(false)
 const technical = new Set(['game_paused','game_resumed','budget_warning','budget_exceeded','provider_error','error','model_pass'])
-const allFrames = computed(() => buildFrames(props.events || []))
+const allFrames = computed(() => buildFrames(props.events || [],props.players))
 const frames = computed(() => clean.value ? allFrames.value.filter(e=>!technical.has(e.type)) : allFrames.value)
 function setClean(enabled) {
   if (exporting.value) return
@@ -67,7 +67,7 @@ const phases = {
   seer_action:'预言家查验', witch_decision:'女巫行动', dawn:'天亮', discussion:'自由讨论',
   vote:'放逐投票', elimination:'放逐结果', runoff:'平票加投', no_elimination:'无人出局',
   provider_error:'渠道连续错误', budget_exceeded:'预算耗尽', withdrawal:'退水确认', explosion_expired:'自爆计划失效', model_pass:'模型跳过', budget_warning:'预算提醒',
-  game_end:'终局', thought:'角色独白', narrator:'主持播报', error:'异常', game_paused:'比赛暂停', game_resumed:'比赛继续'
+  game_end:'终局', thought:'心理分析', narrator:'主持播报', error:'异常', game_paused:'比赛暂停', game_resumed:'比赛继续'
 }
 const visible = computed(() => frames.value.slice(0, cursor.value+1))
 const state = computed(() => situation(visible.value))
@@ -112,7 +112,8 @@ const line = computed(() => {
   }
 })
 const note = computed(() => (current.value.privateNote || '').replace(/\s+/gu,' '))
-const dialogue = computed(() => String(line.value || ''))
+const mind = computed(() => current.value.type === 'thought')
+const dialogue = computed(() => mind.value ? '' : String(line.value || ''))
 const shown = ref(0)
 const page = ref(0)
 const stage = ref(null)
@@ -195,7 +196,7 @@ const exportError = ref('')
 const form = ref({})
 const intro = computed(() => current.value.type === 'game_start')
 const outro = computed(() => current.value.type === 'game_end')
-const card = computed(() => intro.value || outro.value || current.value.cut)
+const card = computed(() => intro.value || outro.value || mind.value || current.value.cut)
 const cast = computed(() => new Map(seats.value.map(p=>[p.name,p])))
 const alive = computed(() => seats.value.filter(p=>!state.value.dead.has(p.name)))
 const groups = computed(() => ['狼','神','民'].map(label=>[label,alive.value.filter(p=>faction(p)===label).length]))
@@ -422,6 +423,7 @@ function next() {
 }
 function frameDuration() {
   if (intro.value) return seats.value.length >= 12 ? 6000 : 3000
+  if (mind.value) return current.value.duration
   if (current.value.cut) return 800
   return Math.max(balloting.value ? 950 : 1800, fullLength.value * 130)
 }
@@ -569,7 +571,14 @@ function play() {
               <div class="checks">查验 <span v-if="!state.checks.length">暂无</span><b v-for="(check,i) of state.checks" :key="i" :class="{red:check.wolf}">{{ seatNo(check.name) }}{{ check.wolf?'狼':'好' }}</b></div>
             </div>
           </div>
-          <div class="scene">
+          <section v-if="mind" class="mind-card" :key="cursor" :style="hero?.style">
+            <header>
+              <div v-if="hero" class="sprite bust"></div>
+              <div><b>心理分析</b><h2>{{ hero ? label(hero) : current.player }}</h2></div>
+            </header>
+            <p><span v-for="(part,i) in subtitles(current.thought)" :key="i" :style="{color:part.color}">{{ part.word }}</span></p>
+          </section>
+          <div v-else class="scene">
             <div class="room" :class="{packed:seats.length>9}">
               <div class="backdrop" aria-hidden="true"></div>
               <div v-for="(p,i) in seats" :key="p.name" class="actor" :style="position(i)"
@@ -590,6 +599,11 @@ function play() {
                   <div class="sprite bust"></div>
                   <strong>{{ label(hero) }}</strong>
                 </div>
+                <div v-if="current.analysis" class="inference">
+                  <b v-if="current.analysis.suspect">怀疑 → {{ current.analysis.suspect }}号</b>
+                  <b class="trust" v-if="current.analysis.trust">信任 → {{ current.analysis.trust }}号</b>
+                  <small v-if="current.analysis.plan">{{ current.analysis.plan }}</small>
+                </div>
               </div>
               <div v-else class="seal">{{ phase }}</div>
             </div>
@@ -597,7 +611,10 @@ function play() {
               <div class="phase"><i></i>{{ phase }}　 /　 全知视角</div>
               <h2>{{ hero ? label(hero) : nightActor || '主持人' }}<small v-if="hero">{{ zh(hero.role) }}</small></h2>
               <div class="caption" aria-live="polite">
-                <h3>{{ current.type==='wolf_chat'?'狼队密谈':spoken?'公开发言':phase }} <small v-if="pages.length>1">{{ page+1 }} / {{ pages.length }}</small></h3>
+                <h3>{{ current.type==='wolf_chat'?'狼队密谈':spoken?'公开发言':phase }}
+                  <b v-if="current.consistency==='match' || current.consistency==='flip'" class="consistency" :class="current.consistency">{{ consistencyLabels[current.consistency] }}</b>
+                  <small v-if="pages.length>1">{{ page+1 }} / {{ pages.length }}</small>
+                </h3>
                 <p><span v-for="(part,i) in words" :key="i" :class="{keyword:part.color}" :style="{color:part.color}">{{ part.word }}</span><i v-if="shown<fullLength">▍</i></p>
               </div>
             </article>
@@ -846,7 +863,7 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .vertical :is(.tracker,.intel) {padding-block:.55cqw}
 .vertical .caption p {font-size:3.5cqw;line-height:1.34;word-break:break-all}
 /* Reserve the title strip before capture so exporting never moves the HUD. */
-.vertical .safe:has(.scene) {padding-top:6.5cqw}
+.vertical .safe:has(.scene,.mind-card) {padding-top:6.5cqw}
 .vertical .card:has(.member:nth-child(10)) .member strong {font-size:2.18cqw;letter-spacing:-.025em}
 .vertical .intel .checks {overflow-wrap:anywhere}
 .survivors .model-tag.versioned {font-size:.69cqw;line-height:1.7}
@@ -860,4 +877,29 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
   .touch-controls {display:flex;gap:10px;position:absolute;bottom:3%;z-index:1000}
   .touch-controls button {background:#05171dee;border:1px solid var(--mint);color:var(--mint);font-size:15px;min-width:64px;min-height:44px}
 }
+.mind-card {
+  flex:1; min-height:0; display:grid; grid-template-columns:25% minmax(0,1fr);
+  align-items:center; gap:3cqw; padding:2cqw 4cqw; color:#f0fcff;
+  background:linear-gradient(115deg,color-mix(in srgb,var(--model) 15%,#081821),#06121afa 55%);
+  border:1px solid var(--model); box-shadow:inset 0 0 0 .5cqw #071014;
+}
+.mind-card header {display:flex;flex-direction:column;gap:1cqw;text-align:center}
+.mind-card .sprite {width:100%;background-color:#08121c;border-bottom:.35cqw solid var(--model)}
+.mind-card b {font-size:1.5cqw;letter-spacing:.16em;color:var(--model)}
+.mind-card h2 {font-size:2.05cqw;margin:.4em 0 0}
+.mind-card p {margin:0;white-space:normal;font-size:2.47cqw;line-height:1.56;overflow-wrap:anywhere}
+.vertical .mind-card {grid-template-columns:1fr;align-content:center;padding:3cqw}
+.vertical .mind-card header {flex-direction:row;align-items:center;text-align:left;gap:3cqw}
+.vertical .mind-card .sprite {width:14cqw}
+.vertical .mind-card b {font-size:3cqw}
+.vertical .mind-card h2 {font-size:4.3cqw}
+.vertical .mind-card p {font-size:4.25cqw;line-height:1.42}
+.focus:has(.inference) .portrait {width:44%}
+.inference {background:#04141ef5;border:1px solid #387480;width:100%;padding:.85cqw;font-size:2.45cqw;line-height:1.35}
+.inference b {color:#ff978f;white-space:nowrap}
+.inference b+b {margin-left:1em}
+.inference b.trust {color:#68ffcd}
+.inference small {display:block;margin-top:.4cqw;font-size:2.25cqw;overflow-wrap:anywhere;color:#e4f6ff}
+.consistency {background:#63f6c7;color:#031d1b;padding:0 .4em;font-size:.9em}
+.consistency.flip {background:#ffb174}
 </style>

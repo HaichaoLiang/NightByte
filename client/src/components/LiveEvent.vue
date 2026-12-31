@@ -5,6 +5,7 @@
 </template>
 
 <script setup>
+import { consistencyLabels } from '../utils/wolfRecording'
 import { monologue, neutralNote } from '../../../games/werewolf/monologue.js'
 import { zh } from '../utils/zh'
 import { computed } from 'vue'
@@ -116,11 +117,12 @@ const content = computed(() => {
     case 'nomination':
       return `<span class="live-label">提名</span> ${pname(e.president)} 提名 ${pname(e.chancellor)}`
 
+    case 'analysis': return null
     case 'thought':
       if (props.gameType !== 'werewolf') {
         return `<span class="live-label live-thought">私下分析</span> ${pname(e.player)}: <span class="thought-text">${strip(e.message || e.thought)}</span>`
       }
-      return `<span class="live-label live-thought">角色独白</span> ${pname(e.player)}: <span class="thought-text">${strip(monologue(e.thought || e.message) || neutralNote)}</span>`
+      return `<span class="live-label live-thought">心理分析</span> ${pname(e.player)}: <span class="thought-text">${strip(monologue(e.thought || e.message) || neutralNote)}</span>`
 
     case 'discussion': {
       const stanceTag = e.stance ? ` <span class="stance-tag stance-${e.stance}">${esc(zh(e.stance))}</span>` : ''
@@ -200,8 +202,11 @@ const content = computed(() => {
     case 'mayor_candidacy':
       return `<span class="live-label">${e.runs ? '参选' : '弃选'}</span> ${pname(e.player)}: ${strip(e.reason)}`
 
-    case 'vote_reason':
-      return `<span class="live-label">投票理由</span> ${pname(e.player)}: ${esc(e.message)}`
+    case 'vote_reason': {
+      const badge = e.consistency === 'match' || e.consistency === 'flip'
+        ? '<small class="live-label live-'+e.consistency+'">'+consistencyLabels[e.consistency]+'</small> ' : ''
+      return badge + `<span class="live-label">投票理由</span> ${pname(e.player)}: ${esc(e.message)}`
+    }
 
     case 'mayor_vote':
       if (e.message) return `<span class="live-label">警长投票</span> ${pname(e.voter)}: ${esc(e.message)}`
@@ -309,3 +314,8 @@ const content = computed(() => {
   }
 })
 </script>
+
+<style scoped>
+:deep(.live-match) {color:#70f6c9}
+:deep(.live-flip) {color:#ffb174}
+</style>

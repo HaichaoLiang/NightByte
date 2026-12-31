@@ -1,11 +1,12 @@
 import { askLLMSession } from '../../core/llm-client.js'
 import { getSession } from '../../core/session-manager.js'
-import { outputLimit } from '../werewolf/prompts.js'
+import { outputLimit as modelLimit } from '../werewolf/prompts.js'
 import { monologue } from './monologue.js'
 import { roleNames, questSizes, vision } from './roles.js'
-export { outputLimit }
+export const outputLimit = model => modelLimit(model,{glm5:false})
 
 export const speechLimits = {propose:200,speak:250,approve:50,reject:50,assassinate:200}
+const thoughtLimit = 50
 const strategies = {
   merlin:'隐藏信息来源，利用公开票型和队伍变化引导好人。不要让刺客看穿你。',
   percival:'分辨真假梅林，适时吸引刺客注意。',
@@ -74,7 +75,7 @@ export function validateReply(text,task) {
     if (typeof reply.message!=='string' || !reply.message.trim() || !inGame(reply.message)) invalid('请在 message 填写非空、符合场内规则的发言')
     result.message=clip(reply.message.trim(),speechLimits[action])
     const note=monologue(reply.thought)
-    if (note && inGame(note) && !/梅林|派西维尔|刺客|邪恶|善良|忠臣|莫甘娜|奥伯伦|莫德雷德|爪牙|票|身份|队友|[0-9]号/.test(note)) result.thought=clip(note,50)
+    if (note && inGame(note) && !/梅林|派西维尔|刺客|邪恶|善良|忠臣|莫甘娜|奥伯伦|莫德雷德|爪牙|票|身份|队友|[0-9]号/.test(note)) result.thought=clip(note,thoughtLimit)
   }
   return result
 }
@@ -96,7 +97,7 @@ export function prompt(g,i,task) {
     ...p.inbox,task.prompt,
     'action 只能填 '+task.actions.join(' 或 ')+'，不得编造动作或将多个动作拼起来。',
     secret?'只填写 action，禁止附带任何解释。':'message 最多'+speechLimits[task.actions[0]]+'字。',
-    format.thought?'thought 是给观众的第一人称角色独白，最多50字，只表达情绪，不透露身份、情报、行动、目标和票型，没合适台词填空字符串。':'',
+    format.thought?'thought 是给观众的第一人称角色独白，最多'+thoughtLimit+'字，只表达情绪，不透露身份、情报、行动、目标和票型，没合适台词填空字符串。':'',
     '格式示例（座号仅示意）：'+JSON.stringify(format),
   ].filter(Boolean).join('\n')
 }

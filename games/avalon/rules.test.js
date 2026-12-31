@@ -421,3 +421,11 @@ test('按座累计、正常回复清零，重新累计且每局每座最多警�
   const normal=await simulate()
   assert(!normal.log.some(e=>e.type==='fallback_warning'))
 })
+
+
+test('阿瓦隆仍只请求 50 字短独白',()=>{
+  const g=plugin.setup({playerCount:5,enableThoughts:true})
+  const text=prompt(g,0,{kind:'speak',actions:['speak']})
+  assert.match(text,/最多50字，只表达情绪/)
+  assert.doesNotMatch(text,/analysis|心理分析/)
+})

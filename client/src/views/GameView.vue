@@ -23,7 +23,7 @@
         <PlayerChips :players="inspectorPlayers" :selectedIndex="selectedPlayer" @select="selectPlayer" />
         <SessionInspector v-if="selectedPlayer >= 0" :session="selectedSession" :playerName="selectedPlayerName"
           :playerRole="selectedPlayerRole" @close="selectedPlayer = -1" />
-        <LiveFeed :events="isLive ? liveEvents : logs" :running="false" gameType="werewolf" />
+        <LiveFeed :events="isLive ? liveEvents : logs" :players="inspectorPlayers" :running="false" gameType="werewolf" />
       </details>
     </template>
     <template v-else-if="(isLive ? sseState.gameType : game?.game_type) === 'avalon'">

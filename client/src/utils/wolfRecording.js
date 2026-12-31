@@ -79,17 +79,64 @@ const actions = {
 
 // Keep raw event order for the inspector. A declaration may be revealed
 // several decisions later, so match by player and phase, not just adjacency.
-export function buildFrames(events) {
+export const consistencyLabels = {match:'言行一致', flip:'改票'}
+
+// Freeze the comparison at the actual ballot, before delayed reasons or PK.
+export function annotateEvents(events, players = []) {
+  const pending = new Map(), positions = new Map(), ballots = new Map()
+  const speech = new Set(['discussion','campaign','mayor_speech','last_words','pk'])
+  let round
+  return events.map(e => {
+    if (e.type === 'game_start' && e.players?.length) players = e.players
+    if ((e.round != null && e.round !== round) || e.type === 'night_start') {
+      round = e.round
+      pending.clear()
+      positions.clear()
+      ballots.clear()
+    }
+    const player = e.player || e.voter
+    if (e.type === 'analysis' && speech.has(e.kind)) pending.set(player,e)
+    if (['muted','model_pass','thought'].includes(e.type)) pending.delete(player)
+    if (speech.has(e.type)) {
+      const data = pending.get(player)
+      pending.delete(player)
+      const analysis = data?.kind === e.type ? data : e.analysis
+      positions.set(player,analysis?.suspect || 0)
+      if (analysis) {
+        const {suspect,trust,plan} = analysis
+        return {...e, analysis:{suspect,trust,plan}}
+      }
+    }
+    if (e.type === 'vote' || e.type === 'mayor_vote') {
+      const target = e.targetName ?? e.target ?? e.pick
+      const seat = players.findIndex(p => p.name === target) + 1 || Number(String(target).replace(/号$/,''))
+      const suspect = positions.get(player)
+      const consistency = !suspect ? 'unknown' : suspect === seat ? 'match' : 'flip'
+      ballots.set(player,consistency)
+      return {...e,consistency}
+    }
+    if (e.type === 'vote_reason') {
+      const consistency = ballots.get(player) || 'unknown'
+      ballots.delete(player)
+      return {...e,consistency}
+    }
+    return e
+  })
+}
+
+export function buildFrames(events, players = []) {
   const frames = []
   const pending = new Map()
   const placeholders = new Set()
-  for (const event of events) {
-    if (['provider_attempt_error','witch_save','witch_kill'].includes(event.type)) continue
+  for (const event of annotateEvents(events,players)) {
+    if (['analysis','provider_attempt_error','witch_save','witch_kill'].includes(event.type)) continue
     if (event.type === 'thought') {
       const text = monologue(event.thought || event.message)
       if (event.source==='neutral' || text === neutralNote) placeholders.add(event.player)
       if (text && text !== neutralNote && event.source !== 'neutral') {
-        pending.set(event.player,{text:Array.from(text).slice(0,50).join(''),kind:event.kind})
+        const thought = Array.from(text).slice(0,120)
+        frames.push({...event, thought:thought.join(''), duration:Math.max(2500,thought.length*125)})
+        pending.set(event.player,{kind:event.kind})
       }
       continue
     }
@@ -115,13 +162,13 @@ export function buildFrames(events) {
       placeholders.clear()
     }
     const raw = monologue(event.privateNote)
-    const note = (match && item.text) || (raw !== neutralNote && raw) || ''
+    const note = (raw !== neutralNote && raw) || ''
     const key = {night_start:'入夜',dawn:'天亮',explosion:'自爆',hunter_shot:event.target?'开枪':''}[type]
     if (key) {
       frames.push({...event, cut:key, privateNote:''})
       if (type === 'night_start' || (type === 'dawn' && !event.deaths?.length)) continue
     }
-    frames.push({...event, playerName:event.playerName || (match ? name : undefined), privateNote:Array.from(note).slice(0,50).join('') || (placeholder ? neutralNote : '')})
+    frames.push({...event, playerName:event.playerName || (match ? name : undefined), privateNote:Array.from(note).slice(0,type==='vote_reason' ? 120 : 50).join('') || (placeholder ? neutralNote : '')})
   }
   return frames
 }

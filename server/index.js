@@ -392,7 +392,7 @@ api.post('/games/run', async (req, res) => {
     modelEvil,
     names,
     terms,
-    enableThoughts = false,
+    enableThoughts = gameType === 'werewolf' && werewolf.defaultConfig.enableThoughts,
     winPolicies,
     discussionRounds,
   } = req.body;
@@ -516,7 +516,7 @@ api.post('/games/battle', async (req, res) => {
     modelA,
     modelB,
     count = 10,
-    enableThoughts = false,
+    enableThoughts = gameType === 'werewolf' && werewolf.defaultConfig.enableThoughts,
     terms,
     winPolicies,
     discussionRounds,

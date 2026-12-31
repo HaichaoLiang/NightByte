@@ -475,7 +475,7 @@ function meter(usage, inputChars, text = '', hiddenChars = 0) {
 }
 
 async function requestDecision({gameId, model, systemPrompt, messages, playerName, playerKey,
-  parseResponse, retries, signal, maxTokens, session}) {
+  parseResponse, retries, signal, maxTokens, session, sessionReply}) {
   const control = limitsFor(gameId);
   const stop = control?.controller.signal;
   const external = signal && stop ? AbortSignal.any([signal,stop]) : signal || stop;
@@ -525,7 +525,7 @@ async function requestDecision({gameId, model, systemPrompt, messages, playerNam
       }
       const parsed = parseResponse(text);
       control?.failures.delete(provider);
-      if (session) addAssistantMessage(session, text);
+      if (session) addAssistantMessage(session, sessionReply ? sessionReply(parsed) : text);
       return parsed;
     } catch (err) {
       if (err instanceof BudgetExceeded || err instanceof ProviderFailure) throw err;
@@ -588,6 +588,7 @@ export async function askLLMSession({
   playerName = 'Player',
   playerKey,
   parseResponse = (text) => text,
+  sessionReply,
   retries = 1,
   round,
   historyRounds = 3,
@@ -600,7 +601,7 @@ export async function askLLMSession({
   addUserMessage(session, userPrompt);
   try {
     const result = await requestDecision({gameId, model, systemPrompt:session.systemPrompt,
-      messages:contextMessages(session), playerName, playerKey, parseResponse, retries, signal, maxTokens, session});
+      messages:contextMessages(session), playerName, playerKey, parseResponse, retries, signal, maxTokens, session, sessionReply});
     if (Number.isInteger(round)) session.turns.push(round);
     return result;
   } catch (err) {

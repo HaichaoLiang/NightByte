@@ -1,7 +1,7 @@
 import { buildFrames, castMember, assignCast, situation, awards, subtitles } from '../../client/src/utils/wolfRecording.js'
 import { monologue } from './monologue.js'
 import { pauseGame, resumeGame } from '../../core/game-runner.js'
-import { outputLimit } from './prompts.js'
+import { outputLimit, validateReply } from './prompts.js'
 import { stopGame, getGameControl } from '../../core/game-runner.js'
 import { askLLMSession } from '../../core/llm-client.js'
 import { getGameSessions, clearGameSessions } from '../../core/session-manager.js'
@@ -368,7 +368,7 @@ test('四种公开发言与心理活动分别截断，公开记录不泄露私�
       return {
         action:'speak',
         message:'狼'.repeat(caps[t.kind]-1)+'🐺多余文字',
-        thought:'疑'.repeat(49)+'🕵私密内容',
+        thought:'疑'.repeat(119)+'🕵私密内容',
       }
     }
     return { action:'pass' }
@@ -388,7 +388,7 @@ test('四种公开发言与心理活动分别截断，公开记录不泄露私�
   const speeches = g.log.filter(e=>Object.hasOwn(caps,e.type))
   assert.equal(notes.length,speeches.length)
   assert(notes.length > 0)
-  assert(notes.every(e=>e.thought==='疑'.repeat(49)+'🕵'))
+  assert(notes.every(e=>e.thought==='疑'.repeat(119)+'🕵'))
   assert(!g.history.some(line=>/疑|多余文字|私密内容|超长/.test(line)))
 })
 
@@ -429,6 +429,7 @@ test('恰好达上限、超过旧禁言线和简短发言保持原文',async () 
   const g = fixture(5, (_,i,t)=>t.kind==='discussion'
     ? {action:'speak',message:'金'.repeat([300,161,1,120,160][i]),thought:'私密'}
     : {action:'pass'})
+  g.enableThoughts=false
   await step(g)
   await step(g)
   assert.deepEqual(g.log.filter(e=>e.type==='discussion').map(e=>e.message.length),[300,161,1,120,160])
@@ -456,9 +457,14 @@ test('模拟模型收到对应场景上限、发言风格和私下计划要求�
     await requestDecision(game,0,{kind,prompt:'请行动',actions:[vote?'vote':'speak'],targets:[1]})
     const prompt=requests.at(-1)
     assert(prompt.includes(n+' 字'))
-    assert(prompt.includes('50 字'))
-    if (vote) assert(prompt.includes('投X号'))
-    else assert(prompt.includes('警徽流') && prompt.includes('AI腔'))
+    assert.match(prompt,/心理分析.*120 字.*公开信息.*不许编造.*复述 message.*系统提示词/)
+    assert.match(prompt,/"analysis":\{"suspect":0,"trust":0,"plan":""\}/)
+    if (vote) assert.match(prompt,/投X号.*第几轮.*无依据/)
+    else {
+      assert(prompt.includes('警徽流') && prompt.includes('AI腔'))
+      assert.match(prompt,/点名回应.*具体观点/)
+      assert.match(prompt,/thought 和 analysis.*一致.*改判理由/)
+    }
     if (kind==='discussion') assert(prompt.includes('投票意向'))
   }
   assert.deepEqual(timeouts,Array(6).fill(90000))
@@ -1302,28 +1308,29 @@ test('独白提示面向观众，拒答不重试或丢失狼人行动',async t=>
   g.enableThoughts=true
   await step(g)
   assert.equal(calls,1)
-  assert.match(prompt,/观众.*角色独白.*第一人称/)
+  assert.match(prompt,/观众.*心理分析.*第一人称/)
   assert(g.log.some(e=>e.type==='wolf_chat' && e.message==='我建议首刀4号。'))
   assert(!g.log.some(e=>e.type==='thought'))
   clearGameSessions(g.id)
 })
 
 
-test('观战：空白、历史拒答、普通中性独白不占帧，真实独白随本人动作展示',()=>{
+test('观战：空白、历史拒答、普通中性独白不占帧，真实心理分析单独展示且不重复',()=>{
   const frames=buildFrames([
     {type:'thought',player:'A',thought:' '},
     {type:'thought',player:'B',thought:'不提供私下分析。'},
     {type:'thought',player:'C',thought:'正在做决定。',source:'neutral'},
-    {type:'thought',player:'D',kind:'mayor_candidacy',thought:'紧'.repeat(49)+'🐺超长'},
+    {type:'thought',player:'D',kind:'mayor_candidacy',thought:'紧'.repeat(119)+'🐺超长'},
     ...['A','B','C','D'].map(player=>({type:'mayor_candidacy',player})),
     {type:'thought',player:'A',source:'neutral',thought:'正在做决定。'},
     {type:'explosion',player:'A'},
   ])
-  assert.equal(frames.length,6)
-  assert.deepEqual(frames.slice(0,3).map(e=>e.privateNote),['','',''])
-  assert.equal(frames[3].privateNote,'紧'.repeat(49)+'🐺')
-  assert.equal(frames[4].cut,'自爆')
-  assert.equal(frames[5].privateNote,'正在做决定。')
+  assert.equal(frames.length,7)
+  assert.equal(frames[0].thought,'紧'.repeat(119)+'🐺')
+  assert.equal(frames[0].duration,15000)
+  assert(frames.slice(1,5).every(e=>!e.privateNote))
+  assert.equal(frames[5].cut,'自爆')
+  assert.equal(frames[6].privateNote,'正在做决定。')
 })
 
 test('观战：查验、药品、警徽与阵亡只按已经播放的事件计算',()=>{
@@ -1453,4 +1460,97 @@ test('GLM 限流记录每次渠道错误，重试成功也可追查，录制跳�
   assert.equal(skipped[0].providerCode,'1302')
   assert.equal(skipped[0].providerMessage,'当前并发过高，请降低请求频率。')
   assert(!buildFrames(game.log).some(e=>e.type==='provider_attempt_error'))
+})
+
+
+test('观众分析字段宽容解析，不参与动作校验',()=>{
+  const parse=analysis=>validateReply(JSON.stringify({action:'speak',message:'站边2号',analysis}),
+    {actions:['speak'],playerCount:5})
+  const empty={suspect:0,trust:0,plan:''}
+  for (const value of [undefined,null,[],true,'123',{suspect:'2'},{suspect:-1},{trust:3.5},{suspect:6,trust:1},{plan:[],trust:1}]) {
+    assert.deepEqual(parse(value).analysis,empty)
+  }
+  assert.deepEqual(parse({suspect:5,trust:1,plan:'🐺'.repeat(40)}).analysis,{suspect:5,trust:1,plan:'🐺'.repeat(30)})
+  assert.deepEqual(parse({suspect:3,plan:'无法提供私下分析。'}).analysis,{...empty,suspect:3})
+  assert.throws(()=>validateReply('{"action":"bad","analysis":{"action":"pass"}}',{actions:['pass']}))
+  assert.equal(outputLimit('glm-5.4'),6144)
+  assert.equal(outputLimit('zhipu/glm-5'),6144)
+  assert.equal(outputLimit('glm-4.7-flash'),2048)
+  assert.equal(outputLimit('deepseek-reasoner'),6144)
+})
+
+test('只模拟 HTTP 的脚本局：观众心理分析和计划不回传给任何席位',async t=>{
+  const bodies=[]
+  let game
+  mockChat(t,(_,opts)=>{
+    const body=JSON.parse(opts.body)
+    bodies.push(body)
+    const prompt=body.messages.at(-1).content
+    const actions=prompt.split('action 可选：').at(-1).split('。')[0].split(' / ')
+    const action=['vote','speak','pass'].find(a=>actions.includes(a)) || actions[0]
+    const target=action==='vote' ? game.players.findIndex(p=>rules.isWolf(p.role))+1 : action==='inspect' ? Number(prompt.match(/合法编号：(\d+)/)[1]) : 0
+    return result(JSON.stringify({action,target,message:target?'投'+target+'号，首轮没有回应':'这轮看票型。',
+      thought:'专属观众甲'+bodies.length,analysis:{suspect:2,trust:1,plan:'专属观众乙'+bodies.length}}))
+  })
+  const events=[]
+  await runGame(ww,{playerCount:5,model:'gpt-5',maxRounds:3,onGameRef:g=>{game=g},onEvent:e=>events.push(e)})
+  assert(game.enableThoughts)
+  assert(ww.isOver(game))
+  assert.equal(events.filter(e=>e.type==='discussion').length,5)
+  assert(events.some(e=>e.type==='thought' && e.thought.includes('专属观众甲')))
+  assert(events.some(e=>e.type==='analysis' && e.kind==='discussion' && e.plan.includes('专属观众乙')))
+  assert(!events.some(e=>e.type==='model_pass'))
+  assert.equal(events.filter(e=>e.type==='analysis').length,bodies.length)
+  assert(bodies.some(b=>b.messages.some(m=>m.role==='assistant')))
+  for (const body of bodies) {
+    assert(!JSON.stringify(body).includes('专属观众'))
+    for (const m of body.messages.filter(m=>m.role==='assistant')) {
+      assert(!/thought|analysis/.test(m.content))
+    }
+  }
+  assert(!game.history.join('').includes('专属观众'))
+  assert(!JSON.stringify(getGameSessions(game.id)).includes('专属观众'))
+  assert(game.log.some(e=>e.type==='analysis'))
+  clearGameSessions(game.id)
+})
+
+test('发言关系按决策关联，投票时锁定判断，PK 后取最新发言且跨轮清空',()=>{
+  const player='A'
+  const speech=(kind,suspect)=>[
+    {type:'analysis',kind,player,suspect,trust:1,plan:'观察票型'},
+    {type:kind,player,message:'看票型。'},
+  ]
+  const ballot=target=>[{type:'vote',player,target},{type:'vote_reason',player,message:'理由'}]
+  const events=[
+    {type:'game_start',players:['A','B','C'].map(name=>({name}))},
+    {type:'thought',player,kind:'seer',thought:'我信B。'},
+    ...speech('discussion',2),{type:'analysis',kind:'vote',player,suspect:3},...ballot('B'),
+    ...speech('pk',3),...ballot('B'),...ballot('C'),
+    {type:'discussion',player},...ballot('B'),
+    ...speech('discussion',0),...ballot('C'),
+    ...speech('discussion',3),{type:'night_start',round:2},...ballot('C'),
+  ]
+  const frames=buildFrames(events)
+  assert.equal(frames[1].duration,2500)
+  assert.deepEqual(frames[2].analysis,{suspect:2,trust:1,plan:'观察票型'})
+  assert(!frames.some(e=>e.type==='analysis'))
+  assert.deepEqual(frames.filter(e=>e.type==='vote_reason').map(e=>e.consistency),
+    ['match','flip','match','unknown','unknown','unknown'])
+  assert(!events.some(e=>e.consistency))
+})
+
+
+test('关闭心理分析时省略观众格式并忽略模型主动返回的分析',async t=>{
+  const game=fixture(5)
+  game.enableThoughts=false
+  const bodies=[]
+  mockChat(t,(_,opts)=>{
+    bodies.push(JSON.parse(opts.body))
+    return result(JSON.stringify({action:'pass',thought:'只给观众',analysis:{suspect:3,trust:1,plan:'只给观众'}}))
+  })
+  await step(game)
+  assert(bodies.length)
+  assert(!bodies.some(body=>/只给观众|心理分析|"thought"|"analysis"/.test(JSON.stringify(body.messages))))
+  assert(!game.log.some(e=>['thought','analysis'].includes(e.type)))
+  clearGameSessions(game.id)
 })

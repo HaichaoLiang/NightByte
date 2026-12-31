@@ -41,7 +41,7 @@
     <!-- Other games: single feed -->
     <template v-else>
       <LiveEvent
-        v-for="(event, i) in events"
+        v-for="(event, i) in feedEvents"
         :key="i"
         :event="event"
         :playerRoles="playerRoles"
@@ -59,14 +59,17 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import LiveEvent from './LiveEvent.vue'
+import { annotateEvents } from '../utils/wolfRecording'
 
 const props = defineProps({
   events: { type: Array, required: true },
+  players: Array,
   running: { type: Boolean, default: false },
   gameType: { type: String, default: '' },
 })
 
 const feedRef = ref(null)
+const feedEvents = computed(() => props.gameType === 'werewolf' ? annotateEvents(props.events,props.players) : props.events)
 const isTwoRooms = computed(() => props.gameType === 'two-rooms')
 
 // Events that belong to a specific room
