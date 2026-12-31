@@ -76,9 +76,9 @@ function completionData(game) {
 
 function attachRecording(entry, game) {
   entry.gameRef = game;
-  if (game.gameType !== 'werewolf') return;
+  if (game.gameType !== 'werewolf' && game.gameType !== 'avalon') return;
   try {
-    entry.opening = elo.getRecordingForm(game.id, game.players, {created_at:game.createdAt});
+    entry.opening = elo.getRecordingForm(game.id, game.players, {created_at:game.createdAt,game_type:game.gameType});
   } catch (error) {
     console.error('[recording] 无法载入赛前战绩', game.id, error.message);
   }
@@ -267,7 +267,7 @@ api.get('/games/:id/form', (req, res) => {
   const opening = entry?.opening;
   if (opening && !entry.finished) return res.json(opening);
   const game = unsavedRecording(req.params.id) || db.getGame(req.params.id);
-  if (game?.game_type !== 'werewolf') return res.status(404).json({error:'未找到狼人杀对局'});
+  if (!['werewolf','avalon'].includes(game?.game_type)) return res.status(404).json({error:'找不到对局战绩'});
   const scores = elo.getRecordingForm(game.id, game.players, game);
   if (opening) {
     for (const [id, row] of Object.entries(scores)) {
@@ -361,6 +361,7 @@ function seatConfig(body) {
     historyRounds: body.historyRounds ?? plugin.defaultHistoryRounds }
   if (isAvalon) {
     Object.assign(config, {
+      includeLady:body.includeLady===undefined ? avalon.defaultConfig.includeLady : body.includeLady,
       includeMordred:body.includeMordred, includeOberon:body.includeOberon,
       discussionRounds:body.discussionRounds === undefined ? avalon.defaultConfig.discussionRounds : body.discussionRounds,
       enableThoughts:body.enableThoughts === undefined ? avalon.defaultConfig.enableThoughts : body.enableThoughts,

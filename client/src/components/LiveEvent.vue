@@ -71,15 +71,16 @@ const content = computed(() => {
     case 'team_vote':
     case 'team_approved':
     case 'team_rejected':
+    case 'lady_used':
     case 'quest_result':
     case 'assassination':
       if (props.gameType==='avalon') {
-        const labels={propose:'提队',speak:'讨论',team_vote:'公开投票',team_approved:'组队通过',team_rejected:'组队否决',quest_result:'任务结算',assassination:'刺杀'}
+        const labels={lady_used:'湖中仙女',propose:'提队',speak:'讨论',team_vote:'公开投票',team_approved:'组队通过',team_rejected:'组队否决',quest_result:'任务结算',assassination:'刺杀'}
         return '<span class="live-label">'+labels[e.type]+'</span> '+esc(e.message || '')+(e.fallback?' · 规则代行':'')
       }
       return esc(e.message || '')
     case 'game_start': {
-      if (e.gameType==='avalon') return '<strong>阿瓦隆</strong> · '+e.players.length+' 位玩家已入座，身份保密。'
+      if (e.gameType==='avalon') return '<strong>阿瓦隆</strong> · '+e.players.length+' 位玩家已入座，身份保密。'+(e.ladyHolder?' 湖中仙女由'+esc(String(e.ladyHolder))+'号持有。':'')
       const count = e.players?.length || '?'
       if (e.gameType === 'werewolf') {
         const roleList = (e.players || []).map(p => {

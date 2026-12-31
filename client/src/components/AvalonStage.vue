@@ -128,6 +128,20 @@ const exportError = ref('')
 const words = computed(() => subtitles(chunk.value.text.slice(0,shown.value)))
 const router = inject(routerKey, null)
 const recordingId = computed(() => props.gameId || props.events?.[0]?.gameId)
+const form = ref({})
+const rating = p => form.value[p.model]
+watch([recordingId, () => !!props.events?.length], async ([id,started],_,onCleanup)=>{
+  form.value={}
+  if (!id || !started) return
+  const request=new AbortController()
+  onCleanup(()=>request.abort())
+  try {
+    const res=await fetch('/api/games/'+encodeURIComponent(id)+'/form',{signal:request.signal})
+    if (!res.ok) return
+    const data=await res.json()
+    if (!request.signal.aborted) form.value=data
+  } catch { /* A local archive without Elo data displays a dash. */ }
+}, {immediate:true})
 watch(recordingId, () => {
   clearInterval(clock)
   clearPlayback()
@@ -402,7 +416,14 @@ function play() {
             <div v-for="p in seats" :key="p.name" class="member" :style="p.style" :title="p.model">
               <div class="sprite bust"></div>
               <strong :class="{long:label(p).length>10}">{{ label(p) }}</strong>
-              <b v-if="outro" :class="{bad:p.party==='evil'}">{{ roleNames[p.role] || '未揭晓' }}</b>
+              <template v-if="intro">
+                <b>{{ rating(p)?.rating ?? '—' }}</b>
+                <div class="recent" title="最近五局，左旧右新">
+                  <i v-for="n in 5" :key="n" :class="{won:rating(p)?.form[n-1]===true,lost:rating(p)?.form[n-1]===false}"></i>
+                </div>
+                <span v-if="p.seat===state.ladyHolder" class="lake">湖</span>
+              </template>
+              <b v-else :class="{bad:p.party==='evil'}">{{ roleNames[p.role] || '未揭晓' }}</b>
             </div>
           </div>
           <div v-if="outro" class="awards">
@@ -410,7 +431,7 @@ function play() {
               <span>{{ name }}</span><b>{{ p ? label(p) : '暂无' }}</b><small>{{ metric }}</small>
             </div>
           </div>
-          <div v-else class="form-key">五次任务　 ·　 五次否决即负　 ·　 三次成功进入刺杀</div>
+          <div v-else class="form-key">赛前 Elo　·　近 5 局　<span>■ 胜</span>　<em>■ 负</em>　□ 暂无战绩<template v-if="state.ladyHolder">　湖 · 湖中仙女</template></div>
         </div>
         <template v-else-if="seats.length">
           <header class="hud">
@@ -437,6 +458,7 @@ function play() {
                 :class="{talking:actor(p),chosen:crew.has(p.name)}" :title="[p.name,p.model].join(' · ')">
                 <div class="sprite"></div>
                 <b :class="{long:label(p).length>10}">{{ label(p) }}</b>
+                <span v-if="state.ladyHolder===p.seat" class="lake" title="湖中仙女">湖</span>
                 <span v-if="state.leader===p.name" class="crown">队长</span>
                 <span v-if="ballot.has(p.name)" class="ballot" :class="{bad:!ballot.get(p.name)}">{{ ballot.get(p.name)?'赞成':'反对' }}</span>
               </div>
@@ -450,6 +472,7 @@ function play() {
               <div v-else class="centre" :class="{bad:current.success===false || current.type==='team_rejected'}">
                 <strong>{{ current.type==='quest_result' ? current.success?'任务成功':'任务失败' : phase }}</strong>
                 <div v-if="current.type==='quest_result'">{{ current.failCount }} 张失败票</div>
+                <div v-else-if="current.type==='lady_used'">移交 {{ current.target }} 号</div>
                 <div v-else-if="current.type==='assassination'">锁定 {{ seatNo(current.target) }} 号</div>
                 <div v-else-if="current.yes!=null">赞成 {{ current.yes }}　反对 {{ current.no }}</div>
               </div>
@@ -670,4 +693,12 @@ article h2 small {background:color-mix(in srgb,var(--model) 12%,transparent);col
 .vertical .awards div:last-child:nth-child(odd) {grid-column:1/-1}
 .vertical .caption p {word-break:break-all}
 .actor.talking .sprite {filter:drop-shadow(0 0 1.4cqw var(--model)) brightness(1.22)}
+.lake {position:absolute;top:0;right:0;z-index:2;color:#d8fff9;background:#06485a;border:1px solid #6ff4ff;font:bold 1.28cqw/1.25 sans-serif;padding:0 .18em}
+.actor .lake {right:-17%;top:24%;font-size:2.2cqw}
+.recent {display:flex;gap:.32cqw;margin:.28cqw 0}
+.recent i {width:1.2cqw;height:.54cqw;background:#324853}
+.recent .won {background:var(--mint)}
+.recent .lost {background:#ff8387}
+.vertical .recent i {width:2.2cqw;height:.93cqw}
+.vertical .member .lake {font-size:2.3cqw}
 </style>

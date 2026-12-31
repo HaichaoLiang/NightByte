@@ -52,6 +52,7 @@
             <div class="form-group">
               <label><input v-model="includeMordred" type="checkbox" :disabled="!canMordred"> 莫德雷德 · 梅林不可见</label>
               <label><input v-model="includeOberon" type="checkbox" :disabled="!canOberon"> 奥伯伦 · 与邪恶队友互不可见</label>
+              <label><input v-model="includeLady" type="checkbox"> 湖中仙女 · 第 2、3、4 次任务后若继续组队，私查阵营</label>
               <small>分别替换一名爪牙。7 人起可选其一，10 人可同时启用。</small>
             </div>
           </template>
@@ -281,6 +282,7 @@ const bySeat = computed(()=>wolf.value || avalon.value)
 const discussionRounds=ref(1)
 const includeMordred=ref(false)
 const includeOberon=ref(false)
+const includeLady=ref(false)
 const canMordred=computed(()=>playerCount.value>=7 && (playerCount.value===10 || !includeOberon.value))
 const canOberon=computed(()=>playerCount.value>=7 && (playerCount.value===10 || !includeMordred.value))
 const variant = ref('standard')
@@ -338,7 +340,7 @@ function assignSeat(index, id) {
 function seatSettings() {
   if (avalon.value) return {
     tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels:chosen.value, intervalMs:intervalMs.value,
-    discussionRounds:discussionRounds.value, includeMordred:includeMordred.value, includeOberon:includeOberon.value,
+    discussionRounds:discussionRounds.value, includeLady:includeLady.value, includeMordred:includeMordred.value, includeOberon:includeOberon.value,
   }
   return { tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels: chosen.value, variant:variant.value, witchSelf:witchSelf.value,
     electMayor:electMayor.value ?? playerCount.value >= 8, intervalMs:intervalMs.value }
@@ -347,6 +349,7 @@ const enableThoughts = ref(GAME_DEFAULTS['werewolf'].enableThoughts)
 
 watch(gameType, (type) => {
   if (type==='avalon') {
+    includeLady.value=false
     includeOberon.value=false
     includeMordred.value=false
     discussionRounds.value=1

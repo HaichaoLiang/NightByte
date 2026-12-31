@@ -6,6 +6,7 @@ export const questSize = (count,index) => questSizes(count)[index]
 
 export function validateOptions(options) {
   const {playerCount:n,playerModels,names,intervalMs=0,discussionRounds=1,historyRounds=5,tokenBudget=1} = options
+  if (options.includeLady!==undefined && typeof options.includeLady!=='boolean') throw new Error('湖中仙女开关必须是布尔值')
   const roles=lineup(n,options)
   const validList = list => Array.isArray(list) && list.length===n &&
     Array.from(list).every(v=>typeof v==='string' && v.trim())
@@ -31,9 +32,13 @@ export function createGame(names, options={}) {
     name:name.trim(), index, role:deck[index], party:party(deck[index]), alive:true,
     model:options.playerModels?.[index] || options.model || 'claude-sonnet-4-6', inbox:[], seen:0,
   }))
+  const leader=randomInt(n)
+  const ladyHolder=(leader+1)%n+1
   return {
+    includeLady:!!options.includeLady, ladyHolder:options.includeLady ? ladyHolder : null, ladyInspected:new Set(),
+    ...(options.includeLady ? {publicStart:{ladyHolder}} : {}),
     id:randomUUID(),createdAt:new Date().toISOString(),players,model:players[0].model,
-    phase:'propose',round:1,leader:randomInt(n),rejections:0,team:[],questResults:[],
+    phase:'propose',round:1,leader,rejections:0,team:[],questResults:[],
     history:[],log:[],enableThoughts:!!options.enableThoughts,discussionRounds:options.discussionRounds ?? 1,
     historyRounds:options.historyRounds ?? defaultHistoryRounds,intervalMs:options.intervalMs ?? 0,
     winner:null,winReason:null,
@@ -84,8 +89,32 @@ export function resolveQuest(g,ballots) {
   g.leader=(g.leader+1)%n
   g.rejections=0
   g.phase='propose'
-  checkWin(g)
+  if (!checkWin(g) && ladyAvailable(g)) g.phase='lady'
   return result
+}
+
+// Unlike internal team indices, the card and its public transfers use 1-based seats.
+export function ladyAvailable(g) {
+  return g.includeLady && ['propose','lady'].includes(g.phase) && [2,3,4].includes(g.round) &&
+    g.questResults.at(-1)?.round===g.round && g.ladyInspected.size===g.round-2
+}
+
+export function ladyTargets(g) {
+  return g.players.map(p=>p.index+1).filter(n=>n!==g.ladyHolder && !g.ladyInspected.has(n))
+}
+
+export function applyLady(g, holder, target) {
+  if (!ladyAvailable(g) || holder!==g.ladyHolder || !ladyTargets(g).includes(target)) {
+    throw new Error('湖中仙女只能由当前持有者查验其他未被查验过的玩家')
+  }
+  const side=g.players[target-1].party==='good'?'善良':'邪恶'
+  g.players[holder-1].inbox.push('你用湖中仙女查验了'+target+'号，其阵营为'+side+'。')
+  // A gateway can echo a private prompt in a later error response.
+  g.hideProviderMessages=true
+  g.ladyInspected.add(target)
+  g.ladyHolder=target
+  g.phase='propose'
+  g.round++
 }
 
 export function resolveAssassination(g,target) {

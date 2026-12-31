@@ -185,7 +185,7 @@ export function getRecordingForm(id, players, game = getDb().prepare('SELECT * F
   } : null;
   const snapshot = {id, start:Date.parse(game.created_at), result,
     models:new Set(players.map(p=>p.model)), recent:new Map(), entries:Object.create(null)};
-  computeElo('werewolf', {snapshot});
+  computeElo(game.game_type==='avalon' ? 'avalon' : 'werewolf', {snapshot});
   for (const entry of Object.values(snapshot.entries)) delete entry.beforeFinish;
   return snapshot.entries;
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { runGame } from '../../core/game-runner.js'
 import { setKeyLookup } from '../../core/llm-client.js'
 import * as plugin from './index.js'
-import { applyTeamVote, resolveQuest, failsRequired, questSize } from './engine.js'
+import { applyLady, ladyAvailable, applyTeamVote, resolveQuest, failsRequired, questSize } from './engine.js'
 import { vision, party, lineup, questSizes } from './roles.js'
 import { instructions, validateReply, prompt, outputLimit } from './prompts.js'
 import { buildFrames, assignCast, awards, situation } from '../../client/src/utils/avalonRecording.js'
@@ -77,6 +77,7 @@ test('角色视野逐席校验：梅林看不到莫德雷德，奥伯伦双向�
 function scripted(g,i,t) {
   const action=t.actions[0]
   const reply={action,message:'我看这车可以。'}
+  if (action==='lady_inspect') reply.target=t.eligible[0]
   if (action==='propose') reply.targets=g.players.map(p=>p.index+1).slice(0,t.size)
   if (action==='assassinate') reply.target=g.players.find(p=>p.role==='loyal').index+1
   return reply
@@ -196,15 +197,41 @@ test('模型失败时按规定代提、否决、成功、刺杀；代行事件�
   assert.equal(end.assassination,end.players.findLast(p=>p.party==='good').index)
   assert(buildFrames(end.log).some(e=>e.type==='quest_result' && e.fallback))
 })
-test('最坏 81 阶段小于 90，进入第五次提队后正常终局',async()=>{
+for (const includeLady of [false,true]) test('最坏 '+(includeLady?84:81)+' 阶段小于 90，第五次提队后正常终局',async()=>{
   let phases=0
   const counted={...plugin,getCurrentPhase(g){phases++;return plugin.getCurrentPhase(g)}}
-  const game=await runGame(counted,{playerCount:9,decide:(g,i,t)=>{
+  const game=await runGame(counted,{playerCount:9,includeLady,decide:(g,i,t)=>{
     if (t.kind==='team_vote' && g.rejections<4) return {action:'reject',message:'再换一车'}
     if ([2,4].includes(g.round)) return failCrew(g,i,t)
     return scripted(g,i,t)
   }})
-  assert.equal(phases,81)
+  assert.equal(phases,includeLady?84:81)
+  const uses=game.log.filter(e=>e.type==='lady_used')
+  assert.deepEqual(uses.map(e=>e.round),includeLady?[2,3,4]:[])
+  let holder=game.publicStart?.ladyHolder
+  for (const use of uses) {
+    const index=game.log.indexOf(use)
+    assert.equal(game.log[index-1].type,'quest_result')
+    assert.equal(game.log[index+1].type,'propose')
+    assert.equal(game.log[index+1].round,use.round+1)
+    assert.equal(use.holder,holder)
+    assert.notEqual(use.target,holder)
+    holder=use.target
+  }
+  assert.equal(new Set(uses.map(e=>e.target)).size,uses.length)
+  assert.equal(game.ladyInspected.size,uses.length)
+  assert.doesNotMatch(JSON.stringify([game.log,game.history,buildFrames(game.log),plugin.getDisplayState(game)]),/其阵营为|ladyResult|inspectionResult/)
+  for (const seat of game.players) {
+    const inspections=uses.filter(u=>u.holder===seat.index+1)
+    assert.deepEqual(seat.inbox,inspections.map(u=>'你用湖中仙女查验了'+u.target+'号，其阵营为'+
+      (game.players[u.target-1].party==='good'?'善良':'邪恶')+'。'))
+    assert.doesNotMatch(instructions(game,seat.index),/其阵营为/)
+    const view=prompt(game,seat.index,{kind:'speak',actions:['speak']})
+    for (const use of uses) {
+      assert.equal(view.includes('查验了'+use.target+'号，其阵营为'),seat.index+1===use.holder)
+    }
+  }
+  assert(!ladyAvailable(game))
   assert.equal(game.round,5)
   assert.equal(game.questResults.length,5)
   assert.equal(game.winReason,'assassination_miss')
@@ -428,4 +455,59 @@ test('阿瓦隆仍只请求 50 字短独白',()=>{
   const text=prompt(g,0,{kind:'speak',actions:['speak']})
   assert.match(text,/最多50字，只表达情绪/)
   assert.doesNotMatch(text,/analysis|心理分析/)
+})
+
+
+test('湖中仙女默认关闭，不接受非布尔开关；首任队长下家持牌，合法目标不含自己和已查座号',async()=>{
+  const base=plugin.setup({playerCount:5})
+  assert.doesNotMatch(instructions(base,0),/湖中仙女/)
+  assert.doesNotMatch(prompt(base,0,{kind:'speak',actions:['speak']}),/湖中仙女/)
+  assert.throws(()=>plugin.setup({includeLady:1}),/布尔/)
+  const g=plugin.setup({playerCount:5,includeLady:true})
+  assert.equal(g.ladyHolder,(g.leader+1)%5+1)
+  assert.throws(()=>applyLady(g,g.ladyHolder,1))
+  const actor=g.ladyHolder, target=actor%5+1
+  g.round=2
+  g.questResults=[{round:1,success:true},{round:2,success:false}]
+  g.phase='lady'
+  assert(ladyAvailable(g))
+  for (const n of [actor,0,6,1.2,'1']) assert.throws(()=>applyLady(g,actor,n))
+  assert.throws(()=>applyLady(g,target,actor))
+  applyLady(g,actor,target)
+  assert.equal(g.ladyHolder,target)
+  assert(!ladyAvailable(g))
+  assert.equal(g.players[actor-1].inbox.length,1)
+  assert.equal(g.players[target-1].inbox.length,0)
+  assert(!g.history.length && !g.log.length)
+  const task={seat:actor,actions:['lady_inspect'],eligible:[target]}
+  const parse=t=>validateReply({action:'lady_inspect',target:t,message:'🌙'.repeat(115)},task)
+  for (const n of [actor,'2',0,1.2,8,null]) assert.throws(()=>parse(n),e=>!!e.correction)
+  assert.equal(Array.from(parse(target).message).length,100)
+  assert.deepEqual(validateReply({action:'lady_inspect',target},task),{action:'lady_inspect',target})
+})
+
+test('湖中仙女 3 次成功进入刺杀，3 次失败直接终局，均跳过第 3 次任务后的查验',async()=>{
+  for (const choose of [scripted,failCrew]) {
+    const game=await simulate(choose,{includeLady:true})
+    assert.deepEqual(game.log.filter(e=>e.type==='lady_used').map(e=>e.round),[2])
+    assert.equal(game.winReason,choose===scripted?'assassination_miss':'three_failed_quests')
+  }
+})
+
+test('重复目标纠正一次，连续非法不得随机代选或跳过',async()=>{
+  let retries=0
+  const g=await simulate((g,i,t)=>{
+    if (t.kind==='lady' && g.round===4 && retries++===0) return {action:'lady_inspect',target:[...g.ladyInspected][0]}
+    if (t.kind==='lady' && g.round===4) assert.match(t.prompt,/错误/)
+    return [2,4].includes(g.round)?failCrew(g,i,t):scripted(g,i,t)
+  },{playerCount:9,includeLady:true})
+  assert.equal(retries,2)
+  assert.equal(g.ladyInspected.size,3)
+  const bad=plugin.setup({playerCount:5,includeLady:true,decide:(_,i)=>({action:'lady_inspect',target:i+1})})
+  bad.phase='lady'
+  bad.round=2
+  bad.questResults=[{round:1,success:true},{round:2,success:false}]
+  await assert.rejects(plugin.getCurrentPhase(bad).execute(bad,{}),/有效查验目标/)
+  assert.equal(bad.ladyInspected.size,0)
+  assert.equal(bad.log.length,0)
 })

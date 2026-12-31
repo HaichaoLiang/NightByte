@@ -92,6 +92,7 @@ export async function runGame(gamePlugin, options = {}) {
     }
   };
   control.onProviderFailure = detail => {
+    if (game.hideProviderMessages) delete detail.providerMessage
     const event = { type:'provider_attempt_error', round:game.round, time:new Date().toISOString(), ...detail };
     game.log.push(event);
     onEvent(event);
@@ -106,6 +107,7 @@ export async function runGame(gamePlugin, options = {}) {
     onGameRef(game);
 
     onEvent({
+      ...game.publicStart,
       type: 'game_start', tokenBudget: budget,
       gameId: game.id,
       gameType: gamePlugin.id,

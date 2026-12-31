@@ -11,7 +11,7 @@ export const name='阿瓦隆'
 export const description='5–10 人秘密身份，组队做任务，善良方做成三次任务还要防刺客指认梅林。'
 export const defaultConfig={
   playerCount:9,model:'claude-sonnet-4-6',enableThoughts:false,discussionRounds:1,
-  includeMordred:false,includeOberon:false,
+  includeMordred:false,includeOberon:false,includeLady:false,
 }
 export function setup(options={}) {
   const config={...defaultConfig,...options}
@@ -31,6 +31,7 @@ export function forceEnd(g,reason) {
 }
 export function getDisplayState(g) {
   return {round:g.round,phase:g.phase,leader:g.players[g.leader].name,rejections:g.rejections,
+    ...(g.includeLady ? {ladyHolder:g.ladyHolder} : {}),
     questResults:g.questResults,team:g.team.map(i=>g.players[i].name)}
 }
 
@@ -85,14 +86,27 @@ class Referee {
     const task={kind,actions,prompt,count:g.players.length,seat:i+1,...extra}
     const counter=g.fallbacks[i]
     try {
-      const raw=await g.decide(g,i,task)
+      let raw=await g.decide(g,i,task)
       await this.checkPause()
-      const reply=validateReply(raw,task)
+      let reply
+      try {
+        reply=validateReply(raw,task)
+      } catch (error) {
+        // HTTP replies are validated and retried inside decide. A scripted
+        // seat returns raw output and needs the same single correction.
+        if (kind!=='lady' || !error.correction || g.decide===decide) throw error
+        raw=await g.decide(g,i,{...task,prompt:prompt+' 上次输出错误：'+error.correction})
+        await this.checkPause()
+        reply=validateReply(raw,task)
+      }
       counter.streak=0
       return g.enableThoughts ? reply : {...reply,thought:undefined}
     } catch (e) {
       g.signal?.throwIfAborted()
+      if (g.hideProviderMessages && e.providerDetail) delete e.providerDetail.providerMessage
       if (e instanceof ProviderFailure || e instanceof BudgetExceeded || e.message==='GAME_STOPPED') throw e
+      // A mandatory inspection has no legal pass or substitute target.
+      if (kind==='lady') throw new Error('湖中仙女：'+(i+1)+'号未能提交有效查验目标，对局中止。')
       counter.streak++
       if (counter.streak%3===0 && counter.warnings<3) {
         counter.warnings++
@@ -171,6 +185,16 @@ class Referee {
     if (g.phase==='propose') g.round++
   }
 
+  async lady() {
+    const g=this.g, holder=g.ladyHolder, round=g.round
+    const eligible=rules.ladyTargets(g)
+    const reply=await this.ask(holder-1,'lady',['lady_inspect'],
+      '请使用湖中仙女，target 只能选 '+eligible.join('、')+' 号。可附不超过100字的公开说明，查验后才能获知阵营。',{eligible})
+    rules.applyLady(g,holder,reply.target)
+    this.emit('lady_used',{holder,target:reply.target,player:g.players[holder-1].name,
+      message:holder+'号使用湖中仙女查验了'+reply.target+'号。'+(reply.message || '')},round)
+  }
+
   async assassinate() {
     const g=this.g,i=g.players.findIndex(p=>p.role==='assassin')
     const r=await this.ask(i,'assassinate',['assassinate'],'三次任务成功。指认梅林，target 填其他玩家的座号，说明你的判断。')
@@ -183,7 +207,7 @@ class Referee {
   }
 }
 
-// At most 5 quests × (5 proposals × 3 phases + 1 quest) + 1 assassination = 81 < 15 × 6.
+// 5 × (5 proposals × 3 phases + 1 quest) + 3 inspections + 1 assassination = 84 < 90.
 export function getCurrentPhase(game) {
   if (isOver(game)) return null
   const name=game.phase

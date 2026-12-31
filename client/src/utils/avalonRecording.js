@@ -11,7 +11,7 @@ export function assignCast(players) {
   })
 }
 export const phases={
-  game_start:'开场阵容',propose:'队长组队',speak:'圆桌讨论',team_vote:'公开表决',
+  game_start:'开场阵容',lady_used:'湖中仙女',propose:'队长组队',speak:'圆桌讨论',team_vote:'公开表决',
   team_approved:'组队通过',team_rejected:'组队否决',quest_result:'任务结算',
   assassination:'最终刺杀',game_end:'终局揭晓',model_pass:'规则代行',
   provider_error:'渠道错误',budget_warning:'预算预警',budget_exceeded:'预算耗尽',
@@ -36,6 +36,12 @@ export function buildFrames(events) {
     if (type==='game_start') {
       frame.gameId=event.gameId
       frame.players=(event.players || []).map(({name,model})=>({name,model}))
+      if (event.ladyHolder) frame.ladyHolder=event.ladyHolder
+    } else if (type==='lady_used') {
+      frame.holder=event.holder
+      frame.target=event.target
+      frame.player=event.player
+      frame.message=event.holder+'号使用湖中仙女查验了'+event.target+'号。'
     } else if (type==='game_end') {
       frame.winner=event.winner
       frame.reason=event.reason
@@ -80,6 +86,8 @@ export function buildFrames(events) {
 export function situation(events) {
   const state={round:1,leader:'',team:[],quests:[],rejections:0}
   for (const e of events) {
+    if (e.type==='game_start' && e.ladyHolder) state.ladyHolder=e.ladyHolder
+    if (e.type==='lady_used') state.ladyHolder=e.target
     if (e.type==='propose') {
       state.round=e.round
       state.leader=e.leader
