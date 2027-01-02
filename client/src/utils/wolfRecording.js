@@ -130,7 +130,7 @@ export function buildFrames(events, players = []) {
   const pending = new Map()
   const placeholders = new Set()
   for (const event of annotateEvents(events,players)) {
-    if (['analysis','provider_attempt_error','witch_save','witch_kill'].includes(event.type)) continue
+    if (['fact_check','analysis','provider_attempt_error','witch_save','witch_kill'].includes(event.type)) continue
     if (event.type === 'thought') {
       const text = monologue(event.thought || event.message)
       if (event.source==='neutral' || text === neutralNote) placeholders.add(event.player)

@@ -14,6 +14,8 @@ export const defaultConfig = {
   playerCount: 7,
   model: 'claude-sonnet-4-6',
   enableThoughts: true,
+  enableDigest: true,
+  enableFactCheck: true,
   discussionRounds: 1,
   winCondition: 'edge',
 }
@@ -54,6 +56,8 @@ export function setup(options = {}) {
   engine.validateOptions({ ...options, playerCount:count })
   const names = options.names?.slice(0,count) ?? seatNames(options,count)
   const game = engine.createGame(names, { enableThoughts:defaultConfig.enableThoughts, ...options, playerCount: count })
+  game.enableDigest = options.enableDigest ?? defaultConfig.enableDigest
+  game.enableFactCheck = options.enableFactCheck ?? defaultConfig.enableFactCheck
   game.decide = options.decide || decide
   return game
 }
@@ -153,6 +157,9 @@ class Referee {
       reply = {action:'pass', modelFailed:true, muted:timeout && speechLimits.has(kind)}
     }
     await this.checkPause()
+    if (g.enableFactCheck && reply.factCheckFailed) {
+      this.emit('fact_check',{player:actor.name,kind,detail:reply.factDetail})
+    }
     const action = textOf(reply.action).toLowerCase()
     const thought = g.enableThoughts && !reply.modelFailed ? clip(monologue(reply.thought),thoughtLimit) : ''
     // A missing note must not reveal the decision before its public event.

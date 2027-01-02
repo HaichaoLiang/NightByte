@@ -1,7 +1,7 @@
 import { buildFrames, castMember, assignCast, situation, awards, subtitles } from '../../client/src/utils/wolfRecording.js'
 import { monologue } from './monologue.js'
 import { pauseGame, resumeGame } from '../../core/game-runner.js'
-import { outputLimit, validateReply } from './prompts.js'
+import { buildDigest, buildMemo, outputLimit, validateReply } from './prompts.js'
 import { stopGame, getGameControl } from '../../core/game-runner.js'
 import { askLLMSession } from '../../core/llm-client.js'
 import { getGameSessions, clearGameSessions } from '../../core/session-manager.js'
@@ -1569,4 +1569,155 @@ test('有怀疑对象时弃票和非法座号不显示改票，投票理由与�
     ])
     assert.deepEqual(frames.slice(-4).map(e=>e.consistency),Array(4).fill('unknown'))
   }
+})
+
+
+test('局势板与分席备忘只取白名单字段，首夜待公布死者不提前出局',()=>{
+  const g=fixture(9)
+  assert.equal(buildDigest(g),'')
+  assert.equal(buildMemo(g,0),'')
+  const [a,b,c,d,e,f,,j]=g.players.map(p=>p.name)
+  const secret='观众或夜间标记'
+  const add=(type,data)=>g.log.push({type,round:1,...data})
+  add('game_start',{players:g.players.map(p=>({name:p.name,role:secret}))})
+  for(const type of ['wolf_action','guard_action','witch_decision','seer_action','analysis','thought']) {
+    add(type,{player:a,target:b,message:secret,plan:secret,thought:secret,role:secret})
+  }
+  g.players[1].alive=false
+  g.pending=[{index:1,cause:'poison'}]
+  g.players[0].inbox.push(secret)
+  assert.equal(buildDigest(g),'')
+  add('mayor_vote',{voter:a,pick:c})
+  add('mayor_vote',{voter:b,pick:'弃票'})
+  add('mayor_elected',{player:c})
+  assert.match(buildDigest(g),/存活：1、2、3/)
+  add('dawn',{deaths:[{name:b,role:secret,cause:secret}]})
+  add('discussion',{player:a,stance:'attack',message:'投9号'})
+  add('discussion',{player:c,stance:'defense',message:'投8号'})
+  add('vote',{player:c,target:d,weight:1.5})
+  add('vote_reason',{player:c,message:'公开理由',privateNote:secret})
+  add('elimination',{player:d,role:secret})
+  add('hunter_shot',{player:d,target:e})
+  add('explosion',{player:f})
+  g.round=2
+  g.phase='day'
+  const original=JSON.stringify(g.log)
+  const board=buildDigest(g)
+  assert.match(board,/第2轮.*白天/)
+  assert.match(board,/警长：3号/)
+  assert.match(board,/1号→3号.*2号→弃票/)
+  assert.match(board,/3号→4号（警长票）/)
+  assert.match(board,/2号（第1轮夜里出局）.*4号（第1轮放逐）.*5号（第1轮枪杀）.*6号（第1轮自爆）/)
+  assert.match(buildMemo(g,0),/进攻/)
+  assert(!buildMemo(g,0).includes('9号'))
+  assert.match(buildMemo(g,2),/现任警长.*当选警长.*4号.*防守/s)
+  assert.match(buildMemo(g,3),/开枪/)
+  assert.equal(buildMemo(g,6),'')
+  assert(![board,...g.players.map((_,i)=>buildMemo(g,i))].join('').includes(secret))
+  assert.equal(JSON.stringify(g.log),original)
+  assert(!g.history.length)
+  add('mayor_successor',{from:c,to:j})
+  assert.match(buildMemo(g,7),/现任警长/)
+  add('mayor_successor',{from:j,to:null})
+  assert.match(buildDigest(g),/无警长/)
+})
+
+test('仅纠正确定的轮次、引用和出局事实，放行假设、否定、引用及模糊描述',()=>{
+  const task={round:2,playerCount:7,actions:['speak'],kind:'discussion',
+    deadSeats:new Map([[2,1]]),speechIndex:new Map([[1,new Set([1,2])]])}
+  const check=(message,opts={})=>validateReply(JSON.stringify({action:'speak',message}),{...task,...opts})
+  for (const message of ['我投1号，3号在第1轮说过他保我','第3轮我投了他','第零轮我查过了','第 0 轮','3号在第1轮说他是好人','三号在第一轮发言','3号在第1轮表示赞同',
+    '3号已经出局','3号死了','3号出局了','2号还活着','2号还在场']) {
+    assert.throws(()=>check(message),e=>!!e.correction,message)
+    assert.equal(check(message,{enableFactCheck:false}).message,message)
+  }
+  for (const message of ['2号说过3号在第1轮支持他','3号已经出局了吧','就算3号死了也要继续','如果3号已经出局，我就改票','要是3号死了呢','3号出局了的话，我再说','3号没有出局',
+    '2号并非还活着','他说3号出局了','他声称2号还活着','“3号死了”','3号已经出局了吗？','假设第4轮还平票',
+    '1号在第1轮说过这事','2号在第1轮发言','X号在第1轮表示赞同','3号在第N轮说过','3号还活着','2号已经出局','第2轮我弃票']) {
+    assert.equal(check(message).message,message)
+  }
+  assert.throws(()=>validateReply('{"action":"vote","target":1,"message":"投1号，第3轮跟票"}',
+    {...task,actions:['vote'],kind:'vote',targets:[0]}),/第3轮/)
+})
+
+test('真实 HTTP 请求逐座隔离公开记录，两个开关一起关闭时恢复原提示',async t=>{
+  const g=fixture(5)
+  const [a,b]=g.players.map(p=>p.name)
+  g.log.push({type:'discussion',player:a,round:1,stance:'attack',message:'公开信息'},
+    {type:'vote',player:a,target:b,round:1},{type:'vote',player:b,target:a,round:1},
+    {type:'vote_reason',player:a,privateNote:'秘密标记',message:'理由',round:1},
+    {type:'analysis',player:b,plan:'秘密标记'},{type:'thought',player:a,thought:'秘密标记'})
+  const bodies=[]
+  mockChat(t,(_,opts)=>{
+    bodies.push(JSON.parse(opts.body))
+    return result(JSON.stringify({action:'speak',message:bodies.length===3?'第9轮我投了2号':'我信2号。',thought:'秘密标记',analysis:{plan:'秘密标记'}}))
+  })
+  const task={kind:'discussion',actions:['speak'],targets:[],prompt:'轮到你发言'}
+  for (let i=0;i<2;i++) await requestDecision(g,i,task)
+  const prompts=bodies.map(b=>b.messages.at(-1).content)
+  for (const [i,body] of bodies.entries()) {
+    assert(!JSON.stringify(body).includes('秘密标记'))
+    assert(!JSON.stringify(body).includes(buildMemo(g,1-i)))
+    assert(prompts[i].includes(buildMemo(g,i)))
+    assert(prompts[i].includes(buildDigest(g)))
+    assert(prompts[i].indexOf('【局势板】')<prompts[i].indexOf('轮到你发言'))
+  }
+  g.enableFactCheck=false
+  g.enableDigest=false
+  const reply=await requestDecision(g,2,task)
+  assert.equal(reply.message,'第9轮我投了2号')
+  assert(!reply.factCheckFailed)
+  assert.equal(bodies.length,3)
+  assert.doesNotMatch(JSON.stringify(bodies[2]),/【局势板】|【你的公开记录】/)
+  g.enableFactCheck=true
+  await requestDecision(g,3,task)
+  assert.doesNotMatch(JSON.stringify(bodies[3]),/【局势板】|【你的公开记录】/)
+  g.enableDigest=true
+  g.enableFactCheck=false
+  await requestDecision(g,0,task)
+  assert.match(bodies[4].messages.at(-1).content,/【局势板】/)
+  assert(!JSON.stringify(bodies).includes('秘密标记'))
+  clearGameSessions(g.id)
+})
+
+test('同一句事实错误只追问一次，二次仍错照常发言，诊断不公开且跳过回放',async t=>{
+  const calls=[]
+  const g=fixture(5,(game,i,task)=>i===0 && task.kind==='discussion'
+    ? requestDecision(game,i,task) : {action:'pass'})
+  mockChat(t,(_,opts)=>{
+    calls.push(JSON.parse(opts.body))
+    return result(JSON.stringify({action:'speak',message:calls.length===1?'3号在第1轮表示支持。':'第8轮我投了2号。'}))
+  })
+  await step(g)
+  await step(g)
+  assert.equal(calls.length,2)
+  assert.match(calls[1].messages.at(-1).content,/3号并未在第1轮发言/)
+  const warning=g.log.filter(e=>e.type==='fact_check')
+  assert.equal(warning.length,1)
+  assert.equal(warning[0].kind,'discussion')
+  assert.equal(warning[0].player,g.players[0].name)
+  assert.match(warning[0].detail,/第8轮/)
+  assert(!g.history.join('').includes(warning[0].detail))
+  assert(g.log.some(e=>e.type==='discussion' && e.message==='第8轮我投了2号。'))
+  assert(!g.log.some(e=>['muted','model_pass'].includes(e.type)))
+  assert(!buildFrames(g.log).some(e=>e.type==='fact_check'))
+  clearGameSessions(g.id)
+})
+
+
+test('事实纠正成功后采纳新票，不添加失败标记，不额外请求',async t=>{
+  let count=0
+  const g=fixture(5)
+  const player=g.players[1].name
+  g.log.push({type:'dawn',round:1,deaths:[{name:player}]})
+  mockChat(t,(_,opts)=>{
+    const content=JSON.parse(opts.body).messages.at(-1).content
+    if (++count===2) assert.match(content,/2号已在第1轮出局/)
+    return result(JSON.stringify({action:'vote',target:count===1?3:4,message:count===1?'投3号，2号还活着':'投4号，他改了两次票'}))
+  })
+  const reply=await requestDecision(g,0,{kind:'vote',actions:['vote','pass'],targets:[2,3],prompt:'投票'})
+  assert.equal(count,2)
+  assert.equal(reply.target,4)
+  assert(!reply.factCheckFailed)
+  clearGameSessions(g.id)
 })

@@ -78,11 +78,165 @@ function invalid(reason) {
 
 const aimed = new Set(['kill','inspect','guard','poison','shoot','give','vote'])
 
+// Project only named public fields. Never infer a death from alive, pending,
+// a night decision, or the role-bearing spectator state.
+const speeches = new Set(['campaign','discussion','pk','last_words'])
+const stances = new Map([['attack','进攻'],['defense','防守'],['analysis','分析'],['pass','过麦']])
+const publicEvents = new Set([
+  ...speeches, 'mayor_elected','mayor_successor','dawn','elimination',
+  'explosion','hunter_shot','vote','mayor_vote',
+])
+
+function publicFacts(game) {
+  const log = game.log || []
+  const names = log.find(e=>e.type==='game_start')?.players || game.players
+  const seats = new Map(names.map((p,i)=>[typeof p==='string'?p:p.name,i+1]))
+  function seat(name) {
+    if (seats.has(name)) return seats.get(name)
+    const parsed=String(name).match(/^([1-9][0-9]*)号?$/)
+    return parsed && Number(parsed[1])<=names.length ? Number(parsed[1]) : 0
+  }
+  const deadSeats = new Map(), speechIndex = new Map(), records = new Map()
+  const deaths = [], ballots = []
+  let mayor = 0, announced = false
+  function record(n) {
+    if (!records.has(n)) records.set(n,{votes:[]})
+    return records.get(n)
+  }
+  function dead(n,round,how) {
+    if (!n || deadSeats.has(n)) return
+    deadSeats.set(n,round)
+    deaths.push(n+'号（第'+round+'轮'+how+'）')
+  }
+  for (const e of log) {
+    if (!publicEvents.has(e.type)) continue
+    const r=e.round
+    const n=seat(e.type==='mayor_vote' ? e.voter : e.player)
+    if (speeches.has(e.type) && n) {
+      if (!speechIndex.has(r)) speechIndex.set(r,new Set())
+      speechIndex.get(r).add(n)
+      record(n).speech={round:r,stance:stances.get(e.stance)}
+    }
+    switch(e.type) {
+      case 'mayor_elected':
+        mayor=n
+        if (n) record(n).badge='第'+r+'轮当选警长'
+        break
+      case 'mayor_successor':
+        mayor=seat(e.to)
+        if (mayor) record(mayor).badge='第'+r+'轮接任警长'
+        break
+      case 'dawn':
+        announced=true
+        for (const p of e.deaths || []) dead(seat(p.name ?? p),r,'夜里出局')
+        break
+      case 'elimination': dead(n,r,'放逐'); break
+      case 'explosion': dead(n,r,'自爆'); break
+      case 'hunter_shot':
+        if (seat(e.target) && n) {
+          dead(seat(e.target),r,'枪杀')
+          record(n).shot='第'+r+'轮已开枪'
+        }
+        break
+      case 'vote':
+      case 'mayor_vote': {
+        const election=e.type==='mayor_vote'
+        const target=election ? e.pick : e.target
+        const to=target==='弃票' || target===null ? '弃票' : seat(target) ? seat(target)+'号' : ''
+        if (!n || !to) break
+        const kind=election?'警选':'放逐'
+        const weight=e.weight===1.5?'（警长票）':''
+        const last=ballots.at(-1)
+        if (!last || last.round!==r || last.kind!==kind || last.votes.has(n)) {
+          ballots.push({round:r,kind,votes:new Map()})
+        }
+        ballots.at(-1).votes.set(n,to+weight)
+        record(n).votes.push('第'+r+'轮'+kind+'→'+to+weight)
+        break
+      }
+    }
+  }
+  return {round:game.round,deadSeats,speechIndex,deaths,ballots,records,mayor,seats,announced}
+}
+
+function digest(game, facts) {
+  const {round,deadSeats,deaths,ballots,mayor,seats}=facts
+  if (!facts.announced && !deaths.length && !ballots.length && !mayor && !facts.speechIndex.size) return ''
+  const alive=Array.from(seats.values()).filter(n=>!deadSeats.has(n))
+  const election=round===1 && game.electMayor && !facts.announced
+  const stage=game.phase==='night'?'夜晚':election?'白天警选':'白天'
+  const discussion=stage==='白天' ? ' · 第'+round+'轮讨论' : ''
+  return [
+    '【局势板】第'+round+'轮 · '+stage+discussion,
+    '存活：'+(alive.length?alive.join('、')+'号':'无')+'；出局：'+(deaths.join('、') || '无'),
+    mayor?'警长：'+mayor+'号':'无警长',
+    ...ballots.map(b=>'第'+b.round+'轮'+b.kind+'票：'+Array.from(b.votes,([n,to])=>n+'号→'+to).join('，')),
+  ].join('\n')
+}
+
+function memo(facts,i) {
+  const n=i+1, row=facts.records.get(n)
+  if (!row && facts.mayor!==n) return ''
+  const speech=row?.speech
+  return [
+    '【你的公开记录】'+n+'号 · '+(facts.mayor===n?'现任警长':'当前不是警长'),
+    row?.badge,
+    ...(row?.votes || []),
+    speech?.stance ? '最近发言：第'+speech.round+'轮，'+speech.stance : '',
+    row?.shot,
+  ].filter(Boolean).join('\n')
+}
+
+export const buildDigest = game => digest(game,publicFacts(game))
+export const buildMemo = (game,i) => memo(publicFacts(game),i)
+
+// Only check direct claims. Skip a whole sentence when its scope is ambiguous.
+const numbers = {'零':0,'〇':0,'一':1,'二':2,'两':2,'三':3,'四':4,'五':5,'六':6,'七':7,'八':8,'九':9,'十':10,'十一':11,'十二':12,'十三':13,'十四':14,'十五':15,'十六':16}
+function number(token) {
+  return /^\d+$/.test(token) ? Number(token) : numbers[token]
+}
+function contradiction(reply, task) {
+  if (task.enableFactCheck===false || !Number.isInteger(task.round) || typeof reply.message!=='string') return
+  if (reply.action!=='speak' && !['vote','mayor_vote'].includes(task.kind) && reply.action!=='vote') return
+  // Rejecting a fragment of a multi-sentence quotation would misattribute it.
+  if (/[“”「」『』‘’"']/.test(reply.message)) return
+  for (const sentence of reply.message.split(/[。！!\n]/)) {
+    if (/如果|就算|要等|预判|即使|除非|未来|要进|假想|要是|假如|假设|假若|假使|倘若|万一|一旦|可能|也许|或许|假话|谎|的话|要到|等到|接下来|打算|下一轮|计划|预计|将会|准备|希望|到了|届时|等第|到第|若|等他|假定/.test(sentence)) continue
+    if (/不|没|未|并非|否认|反驳|质疑|错误|而非|有人说|听说|据说|转述|声称|认为|觉得|[？?]|传言|复述|听到|谣言|表示过|是假|提及|难道|岂|哪怕|假装|想象|以为|似乎|好像|说法|是否|吧|未必|看来/.test(sentence)) continue
+    const line=sentence.replace(/\s+/g,'')
+    if (/^(?:我?投[0-9]+号[，,：:])?(?:他|她|你|有人|[0-9一二三四五六七八九十两]+号)(?:刚才|之前|刚刚|曾经|曾)?(?:说|复述|引用|称|提到|表示|喊|讲|怀疑|猜|告诉)/.test(line)) continue
+    const quote=line.match(/^(?:我记得|我记得，|刚才|我?投[0-9]+号[，,：:])?([\d一二三四五六七八九十两]+)号在第(-?[\d零一二三四五六七八九十两]+)轮(?:说|发言|表示)/)
+    if (quote && task.speechIndex) {
+      const n=number(quote[1]),r=number(quote[2])
+      if (!n || n>(task.playerCount ?? 12) || !Number.isInteger(r)) continue
+      if (r>=1 && r<=task.round && !task.speechIndex.get(r)?.has(n)) return n+'号并未在第'+r+'轮发言，请改用真实依据'
+    } else if (/说|称|讲|提过|提及|强调|指控|转达|表示|提到|喊|宣称|传言|引用|听到|发言称/.test(line)) continue
+    for (const [,token] of line.matchAll(/第(-?[\d零〇一二三四五六七八九十两]+)轮/g)) {
+      const r=number(token)
+      if (r<1 || r>task.round) return '当前是第'+task.round+'轮，第'+r+'轮没有已发生的记录，请改用真实轮次'
+    }
+    const claim=line.match(/^(?:我记得|现在|我确认|我确定|事实上|我?投[0-9]+号[，,：:])?([\d一二三四五六七八九十两]+)号(已经出局(?:了)?|(?:已经)?死了|出局了|还活着|还在场(?:上)?)(?=$|[，,；;、])/)
+    if (!claim || !task.deadSeats) continue
+    const n=number(claim[1])
+    if (!n || n>(task.playerCount ?? 12)) continue
+    const dead=task.deadSeats.get(n)
+    const saysAlive=claim[2].startsWith('还')
+    if (dead && saysAlive) return n+'号已在第'+dead+'轮出局，请修正存活状态'
+    if (!dead && !saysAlive) return n+'号尚无公开出局记录，请修正出局断言'
+  }
+}
+
 export function validateReply(text, task) {
   let correction
   for (const reply of candidates(text)) {
     try {
-      return validateAction(reply, task)
+      const parsed=validateAction(reply,task)
+      const detail=contradiction(parsed,task)
+      if (detail) {
+        if (task.allowFactFailure) return {...parsed,factCheckFailed:true,factDetail:detail}
+        invalid(detail)
+      }
+      return parsed
     } catch (err) {
       if (!err.correction) throw err
       correction ??= err
@@ -117,6 +271,9 @@ function validateAction(reply, task) {
   if (planned !== 0 && (!task.canPlan || !Number.isInteger(planned) || !task.aliveSeats?.includes(planned))) {
     invalid('自爆计划必须在允许的时段使用有效座号')
   }
+  // Diagnostic flags are referee-owned, never accepted from model JSON.
+  delete reply.factCheckFailed
+  delete reply.factDetail
   return {...reply,action,analysis:normalizeAnalysis(reply.analysis,task.playerCount)}
 }
 
@@ -132,12 +289,20 @@ export function outputLimit(model, {glm5=true}={}) {
 export async function decide(game, i, task) {
   const player = game.players[i]
   task = {...task, playerCount:game.players.length, aliveSeats:game.players.flatMap((p,j)=>p.alive ? [j+1] : [])}
+  const facts=(game.enableDigest!==false || game.enableFactCheck!==false) ? publicFacts(game) : null
+  if (game.enableFactCheck!==false) {
+    task={...task,round:facts.round,deadSeats:facts.deadSeats,speechIndex:facts.speechIndex}
+  } else {
+    task={...task,enableFactCheck:false}
+  }
   const history = game.history.slice(player.seen)
   const plannedTarget = game.interrupts?.get(i)
   const cancelAction = ['speak','cancel','pass'].find(a => task.actions.includes(a)) ?? task.actions[0]
   const prompt = [
     '第' + game.round + '轮。座号从1开始。' + game.players.map((p,j) => (j+1)+'号 '+p.name+(p.alive?'':'（出局）')+(game.mayor===j?'（警长）':'')).join('，'),
     ...history, ...player.inbox.map(t => '【仅你可见】' + t),
+    game.enableDigest!==false && digest(game,facts),
+    game.enableDigest!==false && memo(facts,i),
     task.prompt,
     task.actions.some(action => aimed.has(action)) ? '涉及目标的动作必须带合法 target。理由不得放进 action 或 target。' : '',
     speakingRules(task.kind,game.enableThoughts),
@@ -160,12 +325,18 @@ export async function decide(game, i, task) {
   // same prompt, and the player's next turn only gets newly delivered events.
   player.seen = game.history.length
   player.inbox = []
+  // Share the adapter's existing two-attempt ceiling with format corrections.
+  let attempted=false
   return askLLMSession({
     signal:game.signal, round:game.round, historyRounds:game.historyRounds,
     gameId:game.id, playerName:player.name, playerKey:`player:${i}:${player.name}`,
     model:player.model, systemPrompt:instructions(game,i), userPrompt:prompt,
     // Never replay spectator fields or surrounding prose, even to the same seat.
     sessionReply:reply => JSON.stringify(reply,['action','target','message','stance','explodeAfter','cancelPlan']),
-    parseResponse:text => validateReply(text,task), maxTokens:outputLimit(player.model),
+    parseResponse:text => {
+      const allowFactFailure=attempted
+      attempted=true
+      return validateReply(text,{...task,allowFactFailure})
+    }, maxTokens:outputLimit(player.model),
   })
 }

@@ -118,6 +118,7 @@ const content = computed(() => {
     case 'nomination':
       return `<span class="live-label">提名</span> ${pname(e.president)} 提名 ${pname(e.chancellor)}`
 
+    case 'fact_check':
     case 'analysis': return null
     case 'thought':
       if (props.gameType !== 'werewolf') {

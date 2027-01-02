@@ -161,6 +161,10 @@
             <span v-else>私下分析（发言前生成分析，会增加 Token 用量）</span>
           </label>
         </div>
+        <div v-if="wolf" class="form-group thoughts-option">
+          <label><input type="checkbox" v-model="enableDigest"> 局势板与本人公开记录（增加输入 Token）</label>
+          <label><input type="checkbox" v-model="enableFactCheck"> 事实核查（发言或投票理由有误时重问一次）</label>
+        </div>
         <button
           class="btn-primary btn-large"
           :disabled="starting || !ready"
@@ -342,9 +346,12 @@ function seatSettings() {
     tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels:chosen.value, intervalMs:intervalMs.value,
     discussionRounds:discussionRounds.value, includeLady:includeLady.value, includeMordred:includeMordred.value, includeOberon:includeOberon.value,
   }
-  return { tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels: chosen.value, variant:variant.value, witchSelf:witchSelf.value,
+  return { tokenBudget:tokenBudget.value, historyRounds:historyRounds.value, playerModels: chosen.value,
+    enableDigest:enableDigest.value, enableFactCheck:enableFactCheck.value, variant:variant.value, witchSelf:witchSelf.value,
     electMayor:electMayor.value ?? playerCount.value >= 8, intervalMs:intervalMs.value }
 }
+const enableDigest = ref(true)
+const enableFactCheck = ref(true)
 const enableThoughts = ref(GAME_DEFAULTS['werewolf'].enableThoughts)
 
 watch(gameType, (type) => {

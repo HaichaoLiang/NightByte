@@ -367,7 +367,11 @@ function seatConfig(body) {
       enableThoughts:body.enableThoughts === undefined ? avalon.defaultConfig.enableThoughts : body.enableThoughts,
     })
     if (body.tokenBudget===null || body.historyRounds===null) throw new Error('预算与历史轮次须为整数')
-  } else Object.assign(config,{variant,witchSelf,electMayor})
+  } else {
+    const {enableDigest=werewolf.defaultConfig.enableDigest,enableFactCheck=werewolf.defaultConfig.enableFactCheck}=body
+    if (typeof enableDigest!=='boolean' || typeof enableFactCheck!=='boolean') throw new Error('局势板与事实校验开关须为布尔值')
+    Object.assign(config,{variant,witchSelf,electMayor,enableDigest,enableFactCheck})
+  }
   plugin.validateOptions({...config,playerCount,names})
   if (playerModels) {
     const enabled = db.listEnabledModels()
