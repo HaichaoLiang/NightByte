@@ -111,7 +111,8 @@ export function annotateEvents(events, players = []) {
       const target = e.targetName ?? e.target ?? e.pick
       const seat = players.findIndex(p => p.name === target) + 1 || Number(String(target).replace(/号$/,''))
       const suspect = positions.get(player)
-      const consistency = !suspect ? 'unknown' : suspect === seat ? 'match' : 'flip'
+      const validSeat = Number.isInteger(seat) && seat >= 1 && seat <= players.length
+      const consistency = !validSeat || !suspect ? 'unknown' : suspect === seat ? 'match' : 'flip'
       ballots.set(player,consistency)
       return {...e,consistency}
     }

@@ -1,10 +1,11 @@
 import { askLLMSession } from '../../core/llm-client.js'
 import { getSession } from '../../core/session-manager.js'
-import { outputLimit as modelLimit } from '../werewolf/prompts.js'
+import { outputLimit } from '../werewolf/prompts.js'
 import { monologue } from './monologue.js'
 import { roleNames, questSizes, vision } from './roles.js'
-export const outputLimit = model => modelLimit(model,{glm5:false})
 
+
+export { outputLimit }
 export const speechLimits = {propose:200,speak:250,approve:50,reject:50,assassinate:200}
 const thoughtLimit = 50
 const strategies = {

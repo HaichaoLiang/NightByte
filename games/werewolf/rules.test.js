@@ -1554,3 +1554,19 @@ test('关闭心理分析时省略观众格式并忽略模型主动返回的分�
   assert(!game.log.some(e=>['thought','analysis'].includes(e.type)))
   clearGameSessions(game.id)
 })
+
+test('有怀疑对象时弃票和非法座号不显示改票，投票理由与票面一致',()=>{
+  const player='A'
+  for (const target of ['弃票','',NaN,0,1.5,4,'9号']) {
+    const frames=buildFrames([
+      {type:'game_start',players:['A','B','C'].map(name=>({name}))},
+      {type:'analysis',kind:'discussion',player,suspect:2},
+      {type:'discussion',player,message:'怀疑2号'},
+      {type:'vote',player,target},
+      {type:'vote_reason',player,message:'证据不足，我弃票。'},
+      {type:'mayor_vote',voter:player,pick:target},
+      {type:'vote_reason',player,election:true,privateNote:'先观察。'},
+    ])
+    assert.deepEqual(frames.slice(-4).map(e=>e.consistency),Array(4).fill('unknown'))
+  }
+})
