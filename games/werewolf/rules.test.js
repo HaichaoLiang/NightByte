@@ -1721,3 +1721,19 @@ test('事实纠正成功后采纳新票，不添加失败标记，不额外请�
   assert(!reply.factCheckFailed)
   clearGameSessions(g.id)
 })
+
+
+test('警选投票引用 mayor_speech 无需纠错，最近发言保留竞选立场',async t=>{
+  const g=fixture(5)
+  t.after(()=>clearGameSessions(g.id))
+  g.log.push({type:'mayor_speech',round:1,player:g.players[2].name,stance:'defense',message:'我支持先听完所有人。'})
+  let calls=0
+  mockChat(t,()=>{
+    calls++
+    return result(JSON.stringify({action:'vote',target:3,message:'投3号，3号在第1轮发言时说要听完所有人。'}))
+  })
+  const reply=await requestDecision(g,0,{kind:'mayor_vote',actions:['vote','pass'],targets:[2],prompt:'投票选警长。'})
+  assert.equal(calls,1)
+  assert(!reply.factCheckFailed)
+  assert.match(buildMemo(g,2),/最近发言：第1轮，防守/)
+})

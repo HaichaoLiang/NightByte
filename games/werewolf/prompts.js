@@ -80,7 +80,7 @@ const aimed = new Set(['kill','inspect','guard','poison','shoot','give','vote'])
 
 // Project only named public fields. Never infer a death from alive, pending,
 // a night decision, or the role-bearing spectator state.
-const speeches = new Set(['campaign','discussion','pk','last_words'])
+const speeches = new Set(['campaign','mayor_speech','discussion','pk','last_words'])
 const stances = new Map([['attack','进攻'],['defense','防守'],['analysis','分析'],['pass','过麦']])
 const publicEvents = new Set([
   ...speeches, 'mayor_elected','mayor_successor','dawn','elimination',
